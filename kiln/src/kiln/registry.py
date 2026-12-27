@@ -134,6 +134,26 @@ def saved_machine_key(printer_type: str, address: str) -> str:
     return f"{kind}:{where}" if kind and where else ""
 
 
+@dataclass(frozen=True)
+class SavedMachine:
+    """A saved printer as its settings describe it, with nothing opened.
+
+    It answers what a record about the machine is looked up by, and holds no
+    way to reach the printer: who it is (:func:`machine_fingerprint` gives it
+    the identity of the adapter those settings open) and which model it was
+    set up as.
+    """
+
+    #: What the adapter for its kind of printer calls itself.
+    name: str
+    host: str
+    serial: str = ""
+    printer_model: str = ""
+
+    def declared_printer_model(self) -> str | None:
+        return self.printer_model or None
+
+
 #: Attribute a door puts on an adapter it opened from settings: the
 #: :func:`saved_machine_key` of those settings.
 MACHINE_KEY_ATTR = "_kiln_machine_key"

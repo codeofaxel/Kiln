@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import re
 import time
 import zlib
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any, BinaryIO, ClassVar
 
@@ -19,6 +21,9 @@ from requests.exceptions import RequestException, Timeout
 from kiln import plain_words as _plain_words
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CAUSE_CONNECTION_LIMIT,
+    CODE_DID_NOT_ANSWER,
+    CODE_REFUSED_ACCESS,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -37,6 +42,8 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    because_of,
+    emergency_stop_words,
     head_of,
     may_send_again,
     not_sent_again,
@@ -62,6 +69,9 @@ _MAX_HOTEND_TEMP: float = 500.0
 _MAX_BED_TEMP: float = 200.0
 
 _GCODE_DIR: str = "0:/gcodes"
+
+#: How long ending a session may hold up the change of its password.
+_END_SESSION_WAIT_S: float = 3.0
 
 # How much of a print file one read from the board's answer takes
 _READ_CHUNK_BYTES: int = 64 * 1024
@@ -171,6 +181,7 @@ class DuetAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the RepRapFirmware HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_password"
 
     head_position = "head_and_extruder"
 
@@ -277,13 +288,15 @@ class DuetAdapter(PrinterAdapter):
             raise PrinterError(
                 "The Duet board rejected the password. Set the correct machine "
                 "password (configured with M551 in config.g), or clear it to use "
-                "the default."
+                "the default.",
+                code=CODE_REFUSED_ACCESS,
             )
         if err == 2:
-            raise PrinterError(
+            raise because_of(PrinterError(
                 "The Duet board has no free session slots. Close an open Duet Web "
-                "Control tab, or wait for an idle session to time out, then retry."
-            )
+                "Control tab, or wait for an idle session to time out, then retry.",
+                code=CODE_DID_NOT_ANSWER,
+            ), CAUSE_CONNECTION_LIMIT)
 
         session_key = body.get("sessionKey")
         if session_key is not None:
@@ -373,7 +386,10 @@ class DuetAdapter(PrinterAdapter):
                         )
                     else:
                         said = "The Duet board didn't complete the request. Check `printer_status`, then try again."
-                    raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
+                    raise answered_with(PrinterError(
+                        said, detail=f"HTTP {sc} on {method} {path}: {body}",
+                        code=CODE_REFUSED_ACCESS if sc == 401 else None,
+                    ), response)
 
                 # Retryable HTTP status -- fall through to backoff
                 response.close()
@@ -447,9 +463,12 @@ class DuetAdapter(PrinterAdapter):
     @staticmethod
     def _is_access_failure(exc: PrinterError) -> bool:
         """True when *exc* means "could not reach or authenticate", not "absent"."""
-        if isinstance(exc.cause, (ReqConnectionError, Timeout)):
-            return True
-        return exc.http_status == 401
+        return exc.code in (CODE_REFUSED_ACCESS, CODE_DID_NOT_ANSWER) or DuetAdapter._is_no_answer(exc)
+
+    @staticmethod
+    def _is_no_answer(exc: PrinterError) -> bool:
+        """True when the board gave no answer Kiln could use, or has no session free for it."""
+        return isinstance(exc.cause, (ReqConnectionError, Timeout)) or exc.read_cause == CAUSE_CONNECTION_LIMIT
 
     def _generation(self) -> int:
         """Return the firmware generation (``3`` or ``2``), detecting it once."""
@@ -560,6 +579,17 @@ class DuetAdapter(PrinterAdapter):
             self._connected = False
             self._session.headers.pop("X-Session-Key", None)
 
+    def update_credentials(self, credential: str) -> None:
+        """Sign in with *credential* as the machine password from the next
+        request on.  The session opened with the one before is ended
+        first, so the next answer is to the new password."""
+        self._password = credential
+        if self._connected:
+            with contextlib.suppress(RequestException):
+                self._session.get(self._url("/rr_disconnect"), timeout=_END_SESSION_WAIT_S)
+        self._connected = False
+        self._session.headers.pop("X-Session-Key", None)
+
     # ------------------------------------------------------------------
     # G-code transport
     # ------------------------------------------------------------------
@@ -589,18 +619,17 @@ class DuetAdapter(PrinterAdapter):
         try:
             generation = self._generation()
         except PrinterError as exc:
-            if exc.cause is not None and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            if self._is_no_answer(exc):
+                return self._unreachable(exc)
             raise
 
         try:
-            if generation == 3:
-                return self._state_rrf3()
-            return self._state_rrf2()
+            state = self._state_rrf3() if generation == 3 else self._state_rrf2()
         except PrinterError as exc:
-            if exc.cause is not None and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            if self._is_no_answer(exc):
+                return self._unreachable(exc)
             raise
+        return replace(state, **emergency_stop_words()) if state.state is PrinterStatus.ERROR else state
 
     def _state_rrf3(self) -> PrinterState:
         """Build a :class:`PrinterState` from the RRF 3 object model."""

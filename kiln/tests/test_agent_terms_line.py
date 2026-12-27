@@ -32,7 +32,7 @@ def test_connect_instructions_say_it_once_and_after_safety_and_consent(monkeypat
 
     from kiln import server
 
-    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: ["garage"]))
+    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: ["garage"]))
     text = server._build_instructions()
     assert text.count(NO_REVERSE_ENGINEERING_LINE) == 1
     at = text.index(NO_REVERSE_ENGINEERING_LINE)

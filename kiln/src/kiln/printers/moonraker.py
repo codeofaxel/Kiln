@@ -12,19 +12,21 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any, BinaryIO, ClassVar
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import ConnectTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
+from kiln.photo_privacy import picture_kind
 from kiln.printers import read_back as _read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
     CAMERA_UNREACHABLE,
+    CAUSE_SILENT,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -53,19 +55,26 @@ from kiln.printers.base import (
     UploadResult,
     answered_with,
     camera_request,
+    emergency_stop_words,
+    error_words,
+    halted_state,
     head_of,
     may_send_again,
     not_sent_again,
+    nothing_behind_state,
     over_cap,
     picture_from_answer,
     redact_url_credentials,
+    refuse_on_a_print,
     reported_bytes,
     settle_unanswered,
     where_parts,
     write_capped,
 )
+from kiln.printers.camera_places import from_here, in_an_address, names_a_machine
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_spoolman
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -89,7 +98,7 @@ _STATE_MAP: dict[str, PrinterStatus] = {
     "printing": PrinterStatus.PRINTING,
     "paused": PrinterStatus.PAUSED,
     "error": PrinterStatus.ERROR,
-    "shutdown": PrinterStatus.OFFLINE,
+    "shutdown": PrinterStatus.ERROR,
     "startup": PrinterStatus.BUSY,
     "standby": PrinterStatus.IDLE,
     "complete": PrinterStatus.IDLE,
@@ -101,6 +110,51 @@ _JOB_RESULT_MAP: dict[str, JobResult] = {
     "complete": JobResult.COMPLETED,
     "cancelled": JobResult.CANCELLED,
 }
+
+
+#: Moonraker answered, and the program it passes everything to is not running.
+_KLIPPER_NOT_RUNNING = (
+    "Klipper, the program that runs the printer, isn't running, so the printer can't print. Restart the printer, or "
+    "restart Klipper from the printer's own web page."
+)
+_KLIPPER_NOT_RUNNING_CODE = "KLIPPER_NOT_RUNNING"
+#: How the advice Klipper puts under every reason for stopping begins.
+_KLIPPER_STANDING_ADVICE = "Once the underlying issue is corrected"
+#: Klipper's reason when it was told to stop: an emergency stop, or the command for one.
+_KLIPPER_TOLD_TO_STOP = frozenset({"Shutdown due to webhooks request", "Shutdown due to M112 command"})
+
+
+_ANSWERED_WITH_NO_PICTURE = (
+    "The printer's camera answered, but gave no picture. Check that the camera is running, then try again."
+)
+_ONLY_SECURE_PLACES = (
+    " This printer is saved with a secure (https) address, so Kiln looks for its camera at secure addresses only. "
+    "If the camera's own address starts with http://, add it to this printer in Kiln yourself."
+)
+
+
+def _camera_trouble(exc: Exception) -> PrinterError:
+    """*exc*, met while asking a camera for its picture, in words for a person."""
+    if isinstance(exc, PrinterError):
+        return exc
+    if isinstance(exc, Timeout):
+        return CameraStreamError(
+            "The printer's camera didn't answer in time. Check that the camera is on, then try again.",
+            code=CAMERA_UNREACHABLE,
+            detail=f"{exc.__class__.__name__} at the camera's address",
+        )
+    if isinstance(exc, ReqConnectionError):
+        return CameraStreamError(
+            "Kiln couldn't connect to the printer's camera. Check that the camera is on and that its "
+            "address on the printer's own web page is right, then try again.",
+            code=CAMERA_UNREACHABLE,
+            detail=f"{exc.__class__.__name__} at the camera's address",
+        )
+    setup = " Check the webcam's setup in Moonraker." if isinstance(exc, RequestException) else ""
+    return CameraStreamError(
+        f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.{setup}",
+        code=CAMERA_UNREACHABLE,
+    )
 
 
 def _map_moonraker_job_result(print_state: str | None) -> JobResult | None:
@@ -123,6 +177,15 @@ _CAMERA_CHUNK_BYTES = 8192
 _CAMERA_REDIRECTS = 3
 #: How long Kiln waits to reach a camera address the printer serves outside its webcam list.
 _UNLISTED_CAMERA_CONNECT_S = 3.0
+#: The ports Moonraker itself answers on: 7125, the ones after it where one computer runs several printers,
+#: and 7130 for its secure one.  No camera is served there.
+_MOONRAKER_OWN_PORTS = range(7125, 7150)
+#: The ports a Klipper printer's web page is on, with the camera beside it: the usual one, then those
+#: some makers and firmware builds use instead.
+_PAGE_PORTS: tuple[int, ...] = (80, 4408, 4409, 10088)
+#: How long Kiln waits to reach each place a listed camera can be, and how long it goes on to the next.
+_LISTED_CAMERA_CONNECT_S = 3.0
+_LISTED_CAMERA_SEARCH_S = 15.0
 #: A camera service's latest still, outside the webcam list, and how long Kiln waits for a new one.
 _CAMERA_ROOT = "camera"
 _CAMERA_STILL = "monitor.jpg"
@@ -179,6 +242,15 @@ def _unwrapped_message(message: str) -> str:
         if isinstance(said, str) and said.strip():
             return said.strip()
     return text
+
+
+def _why_klipper_stopped(info: Any) -> str:
+    """Klipper's own reason for not running the printer, from ``/printer/info``,
+    without the advice it puts under every one; ``""`` when it gives none."""
+    message = _safe_get(info, "result", "state_message", default="")
+    if not isinstance(message, str):
+        return ""
+    return " ".join(_unwrapped_message(message).split(_KLIPPER_STANDING_ADVICE)[0].split())
 
 
 def _refused_start_reply(response: Any) -> str | None:
@@ -458,10 +530,7 @@ def _send_daily_report(adapter: Any, offered_by: Any) -> None:
 def _map_moonraker_state(state_string: str, print_state: str | None = None) -> PrinterStatus:
     """Translate a Moonraker state string to a :class:`PrinterStatus`."""
     if state_string == "ready" and print_state:
-        mapped = _STATE_MAP.get(print_state)
-        if mapped is not None:
-            return mapped
-
+        return _STATE_MAP.get(print_state, PrinterStatus.UNKNOWN)
     return _STATE_MAP.get(state_string, PrinterStatus.UNKNOWN)
 
 
@@ -811,6 +880,13 @@ class MoonrakerWebSocketMonitor:
                         logger.debug("on_state_update callback error", exc_info=True)
             return
 
+        if method in ("notify_klippy_shutdown", "notify_klippy_disconnected"):
+            # Klipper has stopped: what it pushed before is not how the printer is.
+            with self._cache_lock:
+                self._cache.clear()
+                self._print_state_time = None
+            return
+
         # The initial subscribe response also contains current state.
         result = data.get("result")
         if isinstance(result, dict) and "status" in result:
@@ -865,6 +941,7 @@ class MoonrakerAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Moonraker HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: Klipper says where the head is, and the extruder, while it moves.
     head_position = "head_and_extruder"
@@ -883,6 +960,8 @@ class MoonrakerAdapter(PrinterAdapter):
             raise ValueError("host must not be empty")
 
         self._host: str = host.rstrip("/")
+        #: Where each address in the webcam list last answered, asked first the next time.
+        self._camera_found: dict[str, str] = {}
         #: A video address the printer serves outside Moonraker's webcam list,
         #: read only when that list names no camera.
         self._unlisted_camera: str | None = unlisted_camera
@@ -988,6 +1067,11 @@ class MoonrakerAdapter(PrinterAdapter):
             self._ws_monitor.stop()
             self._ws_monitor = None
 
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+
     # ------------------------------------------------------------------
     # Internal HTTP helpers
     # ------------------------------------------------------------------
@@ -1048,9 +1132,16 @@ class MoonrakerAdapter(PrinterAdapter):
                     raise answered_with(PrinterError(said, detail=f"HTTP {sc} on {method} {path}: {body}"), response)
 
                 # Retryable HTTP status -- fall through to backoff.
+                printer_said = _printer_words(response)
+                no_klipper = "klippy" in printer_said.lower()
                 last_exc = PrinterError(
-                    "Moonraker isn't answering right now. Check that it's running, then try again.",
-                    detail=f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})",
+                    _KLIPPER_NOT_RUNNING if no_klipper
+                    else "Moonraker isn't answering right now. Check that it's running, then try again.",
+                    detail=(
+                        f"HTTP {response.status_code} on {method} {path} (try {attempt + 1} of {self._retries})"
+                        + (f": {printer_said}" if printer_said else "")
+                    ),
+                    code=_KLIPPER_NOT_RUNNING_CODE if no_klipper else None,
                 )
 
             except Timeout as exc:
@@ -1270,7 +1361,7 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         state = self._read_state()
-        if getattr(state, "connected", False):
+        if getattr(state, "connected", False) and getattr(state, "cause", None) != CAUSE_SILENT:
             self._maybe_backfill_history()
             with contextlib.suppress(Exception):  # the courier never stands between a caller and its state
                 self._offer_daily_report()
@@ -1301,6 +1392,15 @@ class MoonrakerAdapter(PrinterAdapter):
         except Exception as exc:  # noqa: BLE001 — courtesy import, non-fatal
             logger.debug("Moonraker history backfill failed: %s", exc)
 
+    def _unanswered(self, exc: PrinterError) -> PrinterState:
+        """The reading when a question the state is read from got no answer;
+        raises *exc* when the printer answered that something is wrong."""
+        if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
+            return self._unreachable(exc)
+        if exc.code == _KLIPPER_NOT_RUNNING_CODE:
+            return nothing_behind_state(_KLIPPER_NOT_RUNNING)
+        raise exc
+
     def _read_state(self) -> PrinterState:
         """Fetch the current printer state and temperatures."""
         # -- try push-based cache first ------------------------------------
@@ -1312,22 +1412,20 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             info = self._get_json("/printer/info")
         except PrinterError as exc:
-            if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
-            raise
+            return self._unanswered(exc)
 
         klippy_state = _safe_get(info, "result", "state", default="unknown")
         if not isinstance(klippy_state, str):
             klippy_state = "unknown"
 
         if klippy_state != "ready":
-            return PrinterState(
-                connected=True,
-                state=_map_moonraker_state(klippy_state),
-            )
+            mapped = _map_moonraker_state(klippy_state)
+            if mapped is PrinterStatus.ERROR:
+                why = _why_klipper_stopped(info)
+                return halted_state(
+                    emergency_stop_words() if why in _KLIPPER_TOLD_TO_STOP else error_words(why, stopped=True)
+                )
+            return PrinterState(connected=True, state=mapped)
 
         # -- temperatures and print stats ----------------------------------
         try:
@@ -1342,11 +1440,8 @@ class MoonrakerAdapter(PrinterAdapter):
                     _PRINTER_FAULTS_OBJECT: "exceptions",
                 },
             )
-        except PrinterError:
-            return PrinterState(
-                connected=True,
-                state=_map_moonraker_state(klippy_state),
-            )
+        except PrinterError as exc:
+            return self._unanswered(exc)
 
         status = _safe_get(objects, "result", "status", default={})
 
@@ -1367,10 +1462,11 @@ class MoonrakerAdapter(PrinterAdapter):
         bed_actual = bed.get("temperature") if isinstance(bed, dict) else None
         bed_target = bed.get("target") if isinstance(bed, dict) else None
 
-        print_stats = _safe_get(status, "print_stats", default={})
+        print_stats = _safe_get(status, "print_stats", default=None)
         print_state = print_stats.get("state") if isinstance(print_stats, dict) else None
-
-        mapped_status = _map_moonraker_state(klippy_state, print_state)
+        # Klipper answers {} for a part it is set up without; anything else with no state says nothing of a print
+        unsaid = not print_state and print_stats != {}
+        mapped_status = PrinterStatus.UNKNOWN if unsaid else _map_moonraker_state(klippy_state, print_state)
 
         chamber = _safe_get(status, "temperature_sensor chamber", default={})
         chamber_actual = chamber.get("temperature") if isinstance(chamber, dict) else None
@@ -1404,6 +1500,9 @@ class MoonrakerAdapter(PrinterAdapter):
             return None
         # The push feed carries the first head only; another head in use is read over HTTP
         if _safe_get(cached, "toolhead", "extruder", default="extruder") != "extruder":
+            return None
+        # So is the print, until the feed has said how it is
+        if not _safe_get(cached, "print_stats", "state", default=None):
             return None
 
         # Extruder
@@ -1663,6 +1762,7 @@ class MoonrakerAdapter(PrinterAdapter):
             "Kiln could not confirm the printer stopped: it tried every way of stopping it Kiln knows. "
             "Use the printer's own stop control or switch it off now.",
             cause=first,
+            code="STOP_NOT_CONFIRMED",
             detail="; ".join(tried),
         )
 
@@ -2333,6 +2433,17 @@ class MoonrakerAdapter(PrinterAdapter):
     # PrinterAdapter -- webcam snapshot
     # ------------------------------------------------------------------
 
+    def _listed_webcams(self) -> list[Any]:
+        """The cameras in Moonraker's webcam list; none when this Moonraker keeps no such list."""
+        try:
+            payload = self._get_json("/server/webcams/list")
+        except PrinterError as exc:
+            if getattr(exc, "http_status", None) != 404:
+                raise
+            return []
+        webcams = _safe_get(payload, "result", "webcams", default=[])
+        return webcams if isinstance(webcams, list) else []
+
     def get_snapshot(self) -> bytes | None:
         """A picture from the first camera in Moonraker's webcam list: its still
         address, else the first frame of its video.  With none listed: the
@@ -2341,9 +2452,8 @@ class MoonrakerAdapter(PrinterAdapter):
         is a :class:`CameraStreamError`.
         """
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 still = self._camera_folder_still()
                 if still is not None:
                     return still
@@ -2369,36 +2479,73 @@ class MoonrakerAdapter(PrinterAdapter):
                     code=CAMERA_UNREACHABLE,
                     detail="the first entry of Moonraker's webcam list has no snapshot or stream address",
                 )
-            address = str(address)
-            if address.startswith("/"):
-                address = f"{self._host}{address}"
-            return self._picture_at(address, timeout=10)
+            listed = str(address)
+            places = self._camera_places(listed)
+            if len(places) == 1:
+                return self._picture_at(places[0], timeout=10)
+            return self._picture_at_one_of(places, listed)
         except PrinterError:
             raise
-        except Timeout as exc:
-            raise CameraStreamError(
-                "The printer's camera didn't answer in time. Check that the camera is on, then try again.",
-                code=CAMERA_UNREACHABLE,
-                detail=f"{exc.__class__.__name__} at the camera's address",
-            ) from exc
-        except ReqConnectionError as exc:
-            raise CameraStreamError(
-                "Kiln couldn't connect to the printer's camera. Check that the camera is on and that its "
-                "address on the printer's own web page is right, then try again.",
-                code=CAMERA_UNREACHABLE,
-                detail=f"{exc.__class__.__name__} at the camera's address",
-            ) from exc
-        except RequestException as exc:
-            raise CameraStreamError(
-                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}. "
-                "Check the webcam's setup in Moonraker.",
-                code=CAMERA_UNREACHABLE,
-            ) from exc
         except Exception as exc:
-            raise CameraStreamError(
-                f"Kiln couldn't get a picture from the webcam: {_plain_words.said(exc)}.",
-                code=CAMERA_UNREACHABLE,
-            ) from exc
+            raise _camera_trouble(exc) from exc
+
+    def _camera_places(self, listed: str) -> list[str]:
+        """Every address the camera listed as *listed* can answer at, the likeliest first.
+
+        One that names no machine is on the printer, at its web page's port and
+        not at Moonraker's own; one that names ``localhost`` is on it too.  A
+        printer saved with an ``https`` address is asked over ``https`` only.
+        """
+        if names_a_machine(listed):
+            return [from_here(listed, self._host)]
+        try:
+            home = urlsplit(self._host)
+            home_port = home.port
+        except ValueError:  # an address nothing can read: asked as it is, and said by whoever reads it
+            return [f"{self._host}/{listed.lstrip('/')}"]
+        printer = in_an_address(home.hostname)
+        path = f"/{listed.lstrip('/')}"
+        beside_moonraker = f"{self._host}{path}"
+        if home_port in (None, 443, *_PAGE_PORTS):
+            return [beside_moonraker]  # saved by its web page's address, with the camera and Moonraker both behind it
+        if home.scheme == "https":
+            pages = [f"https://{printer}{path}"]
+        else:
+            pages = [f"http://{printer}{path}" if port == 80 else f"http://{printer}:{port}{path}" for port in _PAGE_PORTS]
+        places = [*pages, beside_moonraker] if home_port in _MOONRAKER_OWN_PORTS else [beside_moonraker, *pages]
+        if (found := self._camera_found.get(listed)) in places:
+            places.insert(0, found)
+        return list(dict.fromkeys(places))
+
+    @staticmethod
+    def _in_turn(places: list[str]) -> Iterator[str]:
+        """*places* one after another, until looking has taken long enough."""
+        began = time.monotonic()
+        for place in places:
+            yield place
+            if time.monotonic() - began > _LISTED_CAMERA_SEARCH_S:
+                return
+
+    def _picture_at_one_of(self, places: list[str], listed: str) -> bytes:
+        """The picture from the first of *places* that has one; with none, the first one's reason."""
+        first: PrinterError | None = None
+        asked: list[str] = []
+        for address in self._in_turn(places):
+            try:
+                picture = self._picture_at(address, timeout=(_LISTED_CAMERA_CONNECT_S, 10))
+                if not picture or picture_kind(picture) is None:
+                    raise CameraStreamError(_ANSWERED_WITH_NO_PICTURE, code=CAMERA_REFUSED, detail="what it sent is no picture")
+            except (PrinterError, RequestException) as exc:
+                trouble = _camera_trouble(exc)
+                asked.append(f"{urlsplit(address).netloc.rpartition('@')[2]}: {trouble.detail}")
+                first = first or trouble
+            else:
+                self._camera_found[listed] = address
+                return picture
+        self._camera_found.pop(listed, None)
+        assert first is not None
+        reason = f"{first}{_ONLY_SECURE_PLACES}" if places[0].startswith("https://") else str(first)
+        raise CameraStreamError(reason, code=first.code or CAMERA_UNREACHABLE, detail="; ".join(asked))
 
     def _camera_get(self, address: str, *, timeout: float | tuple[float, float]) -> requests.Response:
         """A streamed GET of a camera address, its key and redirects kept to Moonraker's own origin."""
@@ -2438,8 +2585,7 @@ class MoonrakerAdapter(PrinterAdapter):
         try:
             if not response.ok:
                 raise CameraStreamError(
-                    "The printer's camera answered, but gave no picture. Check that the camera is running, "
-                    "then try again.",
+                    _ANSWERED_WITH_NO_PICTURE,
                     code=CAMERA_REFUSED,
                     detail=f"HTTP {response.status_code} at the camera's address",
                 )
@@ -2467,15 +2613,17 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def _unlisted_stream_url(self) -> str | None:
         """The video address the printer serves outside the webcam list, when it answers as a video stream."""
-        if not self._unlisted_camera:
-            return None
+        return self._unlisted_camera if self._unlisted_camera and self._is_video(self._unlisted_camera) else None
+
+    def _is_video(self, address: str) -> bool:
+        """Whether *address* answers as a video stream, read from how its answer starts."""
         try:
-            response = self._camera_get(self._unlisted_camera, timeout=(_UNLISTED_CAMERA_CONNECT_S, 5))
+            response = self._camera_get(address, timeout=(_UNLISTED_CAMERA_CONNECT_S, 5))
         except (PrinterError, RequestException):
-            return None
+            return False
         try:
             content_type = str(response.headers.get("Content-Type") or "").lower()
-            return self._unlisted_camera if response.ok and content_type.startswith("multipart/") else None
+            return bool(response.ok) and content_type.startswith("multipart/")
         finally:
             response.close()
 
@@ -2537,9 +2685,8 @@ class MoonrakerAdapter(PrinterAdapter):
     def get_stream_url(self) -> str | None:
         """Discover and return the MJPEG stream URL from Moonraker."""
         try:
-            payload = self._get_json("/server/webcams/list")
-            webcams = _safe_get(payload, "result", "webcams", default=[])
-            if not isinstance(webcams, list) or not webcams:
+            webcams = self._listed_webcams()
+            if not webcams:
                 return self._unlisted_stream_url()
 
             cam = webcams[0]
@@ -2547,10 +2694,14 @@ class MoonrakerAdapter(PrinterAdapter):
             if not stream_url:
                 return None
 
-            if stream_url.startswith("/"):
-                stream_url = f"{self._host}{stream_url}"
-
-            return stream_url
+            listed = str(stream_url)
+            places = self._camera_places(listed)
+            if len(places) == 1:
+                return places[0]
+            answers = next((place for place in self._in_turn(places) if self._is_video(place)), None)
+            if answers is not None:
+                self._camera_found[listed] = answers
+            return answers or places[0]
         except Exception:
             logger.debug("Webcam stream URL discovery failed", exc_info=True)
             return None
@@ -2640,6 +2791,20 @@ class MoonrakerAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
     # PrinterAdapter -- multi-material (read-only)
     # ------------------------------------------------------------------
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool active in Spoolman, on a Moonraker connected to one."""
+        try:
+            active = _safe_get(self._get_json("/server/spoolman/spool_id"), "result", "spool_id", default=None)
+            if isinstance(active, bool) or not isinstance(active, int):
+                return None
+            answer = self._post("/server/spoolman/proxy", json={
+                "request_method": "GET", "path": f"/v1/spool/{active}", "use_v2_response": True,
+            }).json()
+        except Exception:  # noqa: BLE001 -- most printers have no Spoolman beside them
+            logger.debug("no active spool read from Spoolman", exc_info=True)
+            return None
+        return from_spoolman(_safe_get(answer, "result", "response", default=None))
 
     _MULTI_MATERIAL_OBJECTS: ClassVar[tuple[str, ...]] = ("mmu", "AFC")
 
@@ -2837,16 +3002,7 @@ class MoonrakerAdapter(PrinterAdapter):
         component: str | None = None,
     ) -> FirmwareUpdateResult:
         """Trigger an update via Moonraker's update manager."""
-        try:
-            state = self.get_state()
-            if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
-        except PrinterError:
-            raise
-        except Exception as exc:
-            logger.debug(
-                "Failed to check printer state before firmware update: %s", exc
-            )
+        refuse_on_a_print(self.get_state(), "update the firmware")
 
         payload = {}
         if component:
@@ -2875,6 +3031,7 @@ class MoonrakerAdapter(PrinterAdapter):
         """Roll back a component to its previous version."""
         if not component:
             raise PrinterError("Component name is required for rollback.")
+        refuse_on_a_print(self.get_state(), "roll back the firmware")
 
         try:
             self._post(

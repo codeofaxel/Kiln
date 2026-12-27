@@ -44,6 +44,7 @@ code the MCP tool runs.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -438,6 +439,43 @@ def _record_the_repair(topic: Any, printer_name: str | None) -> dict[str, Any] |
     }
 
 
+def _offer_the_mark(topic: Any, model: str, printer_name: str | None) -> dict[str, Any] | None:
+    """The question whether the printer a guide was opened for is out of use,
+    with the call that marks it; ``None`` when nothing is owed: a guide that
+    repairs nothing, Kiln's servers (they hold no printer), a printer not set
+    up on this computer or one of two of its model, one already marked, and a
+    printer already asked about this session."""
+    kind = REPAIR_KIND_OF_TOPIC.get(str(topic or ""))
+    if kind is None:
+        return None
+    from kiln.runtime_env import is_hosted_multitenant
+
+    if is_hosted_multitenant():
+        return None
+    from kiln._pro_printer_checkin_bridge import RULE
+    from kiln.machine_repairs import condition
+    from kiln.printer_identity import resolve_machine
+    from kiln.tiers_and_terms import claim_once
+
+    found = resolve_machine(printer_name or model)
+    if found is None or condition(found[1]).get("state") == "needs_repair" or not claim_once(f"out_of_use:{found[1]}"):
+        return None
+    name = found[1]
+    call = f"set_machine_repair(machine_name={json.dumps(name)}, status=\"needed\", kind="
+    yours = "your printer" if name.lower() == "default" else f"your {name}"
+    return {
+        "about": "printer_mark",
+        "printer": name,
+        "question": f"Is {yours} out of use, or needing maintenance?",
+        "record": {
+            "It's out of use": f'{call}"other")',
+            "It needs maintenance": f'{call}"{kind}")',
+            "It's fine": "Nothing is recorded.",
+        },
+        "rule": RULE,
+    }
+
+
 def run_repair_guide(
     *,
     printer_id: str = "",
@@ -547,9 +585,12 @@ def run_repair_guide(
         header["hms_code"] = code
     maker = header["maker"]
     zero = _step_zero(guide, maker)
+    mark = _offer_the_mark(header.get("topic"), model, printer_name) if plan_only or not int(step or 0) else None
+    opening = {"ask_the_person": mark} if mark else {}
     if plan_only:
         return {
             "success": True,
+            **opening,
             **header,
             "step_zero": zero,
             "steps": [
@@ -580,6 +621,7 @@ def run_repair_guide(
     if n == 0:
         return {
             "success": True,
+            **opening,
             **header,
             **zero,
             "next_step": {

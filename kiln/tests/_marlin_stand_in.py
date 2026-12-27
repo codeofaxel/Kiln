@@ -41,6 +41,10 @@ class MarlinStandIn:
     stores_nothing: bool = False
     #: An ``M28`` that is never answered.
     silent_m28: bool = False
+    #: How many ``M27`` are answered with the ``ok`` alone.
+    cuts_short: int = 0
+    #: What a print on the card is called, in words before the ``ok``.
+    says_printing: str = "SD printing byte 400/1000"
     #: The card write ends on its own after this many file lines.
     stops_saving_after: int | None = None
 
@@ -170,6 +174,12 @@ class MarlinStandIn:
             self._say("ok")
         elif word == "M105":
             self._say("ok T:25.00 /0.00 B:25.00 /0.00 @:0 B@:0")
+        elif word == "M27":
+            if self.cuts_short:
+                self.cuts_short -= 1
+                self._say("ok")
+                return
+            self._say(self.says_printing if self.printing else "Not SD printing", "ok")
         elif word == "M115":
             self._say("FIRMWARE_NAME:Marlin stand-in MACHINE_TYPE:Stand-in", "ok")
         else:

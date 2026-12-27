@@ -112,6 +112,8 @@ class PrintStartVerdict:
     #: One line on the spool a print in one filament is sent from, and whether
     #: it is the file's color; ``None`` where Kiln named no slot.
     spool: str | None = None
+    #: The design the print's file was kept as (:mod:`kiln.kept_on_print`).
+    kept_design: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -161,6 +163,8 @@ class PrintStartVerdict:
             out["watch"] = dict(self.watch)
         if self.spool:
             out["spool"] = self.spool
+        if self.kept_design:
+            out["kept_design"] = dict(self.kept_design)
         return out
 
 
@@ -405,6 +409,7 @@ def resolve_print_start(
             watch=_watch_plan(adapter, file_name, print_file),
             code=adapter_code,
             spool=spool if isinstance(spool := getattr(result, "spool_said", None), str) else None,
+            kept_design=kept if isinstance(kept := getattr(result, "kept_design", None), dict) else None,
         )
 
     if status in _REFUTES_START:

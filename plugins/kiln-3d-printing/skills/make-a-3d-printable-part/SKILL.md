@@ -13,6 +13,6 @@ description: Design a real object to 3D print and check that it will print. Use 
 6. **Save it when they want to keep it,** and save every change after that as its next version: use the keep-versions-of-a-3d-design skill.
 7. **Say what can come next**, once:
    - Print it on their own printer: use the run-a-3d-printer skill.
-   - No printer: ask which country it goes to, then fulfillment_quote gives a real price to have it printed and mailed. Never guess a price. Orders are placed at kiln3d.com.
+   - No printer: ask which country it goes to, then fulfillment_quote gives a real price to have it printed and mailed. Never guess a price. Orders are placed on Kiln's website.
 
 A part that carries weight, gets hot, touches food or skin, or keeps someone safe needs that said out loud: tell the user what Kiln checked and that they should test it before they rely on it.

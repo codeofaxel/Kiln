@@ -41,6 +41,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from kiln import print_filaments
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -167,7 +169,8 @@ def _grams(value: Any) -> float | None:
 def _label(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
-    text = " ".join(value.split())[:_LABEL_CHARS].strip()
+    names = filter(None, print_filaments.plastic_names(value.split(" + ")))
+    text = " + ".join(dict.fromkeys(names))[:_LABEL_CHARS].strip()
     return text if _LABEL.fullmatch(text) else None
 
 
@@ -312,29 +315,32 @@ def _ending(row: Mapping[str, Any]) -> str:
 
 def said(row: Mapping[str, Any] | None) -> str | None:
     """How much plastic the print on *row* used, in words: "used 48 g of
-    PETG" for a print that came out, "its file called for 48 g of PETG" for
-    any other ending and "its file calls for ..." while the ending is not
-    known, since the file's figure is the whole print's; "(estimated)" after
-    any of them when the figure is the material's general one.  ``None``
-    when the row holds no weight."""
+    black PETG" for a print that came out (the filament it was made in, when
+    the row says: :mod:`kiln.print_filaments`).  "Its file called for 48 g of
+    PETG" for any other ending and "its file calls for ..." while the ending
+    is not known.  "(estimated)" after any of them when the figure is the
+    material's general one.  ``None`` when the row holds no weight."""
     facts = fields_of(row)
     grams = facts.get("material_grams")
     if grams is None:
         return None
-    amount = f"{_amount(grams)} of {facts.get('material_label') or 'filament'}"
+    amount, in_the_file = _amount(grams), facts.get("material_label") or "filament"
     ending = _ending(row or {})
     if ending in CAME_OUT:
-        words = f"used {amount}"
+        words = f"used {amount} of {print_filaments.said(row) or in_the_file}"
     elif ending in ("", "pending"):
-        words = f"its file calls for {amount}"
+        words = f"its file calls for {amount} of {in_the_file}"
     else:
-        words = f"its file called for {amount}"
+        words = f"its file called for {amount} of {in_the_file}"
     return f"{words} (estimated)" if facts["material_basis"] == GENERAL else words
 
 
 def with_material_used(record: dict[str, Any], row: Mapping[str, Any] | None) -> dict[str, Any]:
-    """*record* with ``material_used`` (the facts and ``said``) from the print
-    row *row*, when it holds a weight; *record* unchanged otherwise."""
+    """*record* with what the print row *row* says of its plastic:
+    ``material_used`` (the facts and ``said``) when it holds a weight, and
+    ``printed_with`` when it says what the print was made in
+    (:func:`kiln.print_filaments.with_filaments_said`)."""
+    record = print_filaments.with_filaments_said(record, row)
     if isinstance(row, Mapping) and _ending(row) in ("", "pending"):
         # The row's ending not settled yet: the record's own word stands.
         row = {**row, "outcome": None, "ending": None, "status": record.get("status")}
@@ -347,8 +353,8 @@ def with_material_used(record: dict[str, Any], row: Mapping[str, Any] | None) ->
 def for_prints(entries: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """The print row behind each history entry in *entries* (each with
     ``job_id``, ``printer_name``, ``started_at``, ``completed_at`` and
-    ``file_name``) that holds a weight, by the entry's ``job_id``, as
-    :func:`with_material_used` reads them
+    ``file_name``) that says something of its plastic, by the entry's
+    ``job_id``, as :func:`with_material_used` reads them
     (:meth:`kiln.persistence.KilnDB.material_used_for_prints`).  Empty on
     Kiln's servers or when the rows cannot be read.  Never raises."""
     asked = [
@@ -362,7 +368,8 @@ def for_prints(entries: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]
     try:
         from kiln.persistence import get_db
 
-        return {key: row for key, row in get_db().material_used_for_prints(asked).items() if said(row)}
+        rows = get_db().material_used_for_prints(asked)
+        return {key: row for key, row in rows.items() if said(row) or row.get(print_filaments.MADE_IN)}
     except Exception:  # noqa: BLE001 -- a history read never fails on this
         logger.debug("material use not read", exc_info=True)
         return {}

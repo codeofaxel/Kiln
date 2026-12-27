@@ -258,11 +258,11 @@ class TestWhatEachCameraAnswers:
             True, "prusalink_cameras_snap", "The printer's camera answered with an image."
         )
 
-    def test_octoprint_offers_its_webcam_address_without_contacting_the_printer(self):
+    def test_octoprint_offers_its_webcam_address_when_its_settings_cannot_be_read(self):
         from kiln.printers.octoprint import OctoPrintAdapter
 
         adapter = OctoPrintAdapter(host="http://192.0.2.7", api_key="k")
-        with mock.patch("requests.Session.request", side_effect=AssertionError("network")):
+        with mock.patch.object(adapter._session, "get", side_effect=requests.ConnectionError("off")):
             probes = adapter.camera_probes()
         assert OctoPrintAdapter.camera_check_ids == ("octoprint_webcam_stream",)
         assert [(p.probe_id, p.url) for p in probes] == [
@@ -275,11 +275,14 @@ class TestWhatEachCameraAnswers:
 
         adapter = MoonrakerAdapter(host="http://192.0.2.8:7125", timeout=2, retries=1)
         listing = {"result": {"webcams": [{"stream_url": "/webcam/?action=stream"}]}}
-        with mock.patch.object(adapter, "_get_json", return_value=listing):
+        with (
+            mock.patch.object(adapter, "_get_json", return_value=listing),
+            mock.patch.object(adapter._camera_session, "send", side_effect=requests.ConnectionError("off")),
+        ):
             probes = adapter.camera_probes()
         assert MoonrakerAdapter.camera_check_ids == ("moonraker_webcam_list",)
         assert [(p.probe_id, p.url) for p in probes] == [
-            ("moonraker_webcam_list", "http://192.0.2.8:7125/webcam/?action=stream")
+            ("moonraker_webcam_list", "http://192.0.2.8/webcam/?action=stream")
         ]
         with mock.patch.object(adapter, "_get_json", return_value={"result": {"webcams": []}}):
             handshake = adapter.camera_handshake()
@@ -435,10 +438,12 @@ class TestTheLine:
 @pytest.fixture
 def register(monkeypatch, tmp_path):
     from kiln import server
+    from kiln.printers.base import PrinterState, PrinterStatus
     from kiln.printers.moonraker import MoonrakerAdapter
 
     monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
     monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: tmp_path / "config.yaml")
+    monkeypatch.setattr(MoonrakerAdapter, "get_state", lambda _self: PrinterState(True, PrinterStatus.IDLE))
     calls: list[str] = []
 
     def call(*, answers: bool, handshake: CameraHandshake, **kwargs) -> dict:

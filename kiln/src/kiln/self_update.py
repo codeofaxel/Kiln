@@ -36,7 +36,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -91,7 +91,7 @@ UV_ENV = "UV"
 _OFFLINE_RE = re.compile(
     r"name resolution|name or service not known|nodename nor servname|getaddrinfo failed"
     r"|failed to establish a new connection|network is unreachable|no route to host"
-    r"|connection (?:refused|reset|timed out)|dns error|failed to fetch|could not connect"
+    r"|connection (?:refused|reset|timed out|broken by|aborted)|dns error|failed to fetch|could not connect"
     r"|max retries exceeded|proxyerror|temporary failure",
     re.IGNORECASE,
 )
@@ -99,10 +99,14 @@ _OFFLINE_RE = re.compile(
 # Installer output that means no prebuilt package fits this computer, in pip's
 # and in uv's words.  Read only when the output does not also read as offline.
 _NO_BUILD_RE = re.compile(
-    r"no matching distribution found|no matching distributions available for your environment"
-    r"|with a matching platform tag|for the current platform",
+    r"no matching distributions available for your environment"
+    r"|no wheels with (?:a matching platform tag|valid tags)|for the current platform",
     re.IGNORECASE,
 )
+
+# The installer's messages that no prebuilt package fits this computer.
+_NOTHING_FITS_RE = re.compile(r"\(from versions:\s*(?:none)?\s*\)", re.IGNORECASE)
+_PASSED_OVER_RE = re.compile(r"^\s*skipping link:.*\.whl\b", re.IGNORECASE | re.MULTILINE)
 
 _TAIL_LINES = 3
 
@@ -113,9 +117,10 @@ class InstallRun:
 
     ``argv`` is the command that decided the outcome (``None`` when there was
     none to run), ``tail`` its last lines with no address in them, ``offline``
-    whether a failure reads as no connection, ``no_build`` whether it reads as
-    no prebuilt package fitting this computer.  ``stdout`` is the successful run's full output and
-    ``error`` the words of a command that could not be started.
+    whether the installer could not reach or read the package index,
+    ``no_build`` whether the index holds prebuilt packages and none fits this
+    computer.  ``stdout`` is the successful run's full output and ``error``
+    the words of a command that could not be started.
     """
 
     ok: bool
@@ -506,35 +511,52 @@ def run_installer(
     a failed run, and the next one is tried.  A failure that reads as no
     connection ends the attempt, since every installer needs the same network.
     When none succeeds, an installer's word that no build fits this computer
-    is the answer, whatever a later one said.
+    is the answer, whatever a later one said; then one's that it could not
+    read the package index.
     """
     if runner is None:
         runner = subprocess.run
     last = InstallRun(ok=False, argv=None, tail="", offline=False)
     no_build: InstallRun | None = None
+    unread: InstallRun | None = None
     for argv in argvs:
-        try:
-            proc = start(runner, argv, capture_output=True, text=True, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 -- reported, never raised
-            last = InstallRun(ok=False, argv=argv, tail=_tail(str(exc)), offline=False, error=_plain_words.sentence(exc))
-            continue
-        stdout, stderr = proc.stdout or "", proc.stderr or ""
-        if proc.returncode == 0:
-            return InstallRun(ok=True, argv=argv, tail=_tail(stdout), offline=False, stdout=stdout)
-        said = f"{stdout}\n{stderr}"
-        offline = bool(_OFFLINE_RE.search(said))
-        last = InstallRun(
-            ok=False,
-            argv=argv,
-            tail=_tail(stderr or stdout),
-            offline=offline,
-            no_build=not offline and bool(_NO_BUILD_RE.search(said)),
-        )
+        last, said = _run_one(argv, runner, timeout)
+        if last.ok:
+            return last
+        if last.offline:
+            break
+        if not last.no_build and _NOTHING_FITS_RE.search(said):
+            again, account = _run_one([*argv, "-vv"], runner, timeout)
+            if again.ok:
+                return again
+            shown = not again.offline and bool(_PASSED_OVER_RE.search(account))
+            last = replace(last, no_build=shown, offline=not shown)
+            unread = unread or (None if shown else last)
         if last.no_build and no_build is None:
             no_build = last
-        if offline:
-            break
-    return no_build or last
+    return no_build or unread or last
+
+
+def _run_one(argv: list[str], runner: Callable[..., Any], timeout: float) -> tuple[InstallRun, str]:
+    """What one installer command came to, and everything it said."""
+    try:
+        proc = start(runner, argv, capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 -- reported, never raised
+        words = str(exc)
+        return InstallRun(ok=False, argv=argv, tail=_tail(words), offline=False, error=_plain_words.sentence(exc)), ""
+    stdout, stderr = proc.stdout or "", proc.stderr or ""
+    if proc.returncode == 0:
+        return InstallRun(ok=True, argv=argv, tail=_tail(stdout), offline=False, stdout=stdout), stdout
+    said = f"{stdout}\n{stderr}"
+    unbroken = " ".join(said.split())  # uv breaks a long sentence over several lines
+    offline = bool(_OFFLINE_RE.search(unbroken))
+    return InstallRun(
+        ok=False,
+        argv=argv,
+        tail=_tail(stderr or stdout),
+        offline=offline,
+        no_build=not offline and bool(_NO_BUILD_RE.search(unbroken)),
+    ), said
 
 
 def _tail(text: str) -> str:

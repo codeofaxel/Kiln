@@ -97,6 +97,11 @@ _PRINTER_FILE_TOOLS = (
     "start_print", "validate_print_quality", "watch_print",
 )
 
+#: The maker and the product name of a spool a print was made in, as a spool
+#: tracker or the printer has them, and the tools that answer with a print's record.
+SPOOL_NAME_FIELDS = ("**.filaments[].maker", "**.filaments[].line")
+_PRINT_RECORD_TOOLS = ("annotate_print", "get_printer_insights", "job_history", "print_history", "record_print_outcome")
+
 #: The tools this package ships whose results can carry an outside site's or
 #: a file author's words: tool name -> field paths.  A path that names a file
 #: location is fenced too, because the file's name is the author's; an agent
@@ -128,6 +133,7 @@ TOOL_FIELDS: dict[str, tuple[str, ...]] = {
     # The print's file name, as the printer and the call name it.
     "firmware_resume_print": ("file", "stopped_at.file"),
     **{tool: PRINTER_FILE_FIELDS for tool in _PRINTER_FILE_TOOLS},
+    **{tool: (*PRINTER_FILE_FIELDS, *SPOOL_NAME_FIELDS) for tool in _PRINT_RECORD_TOOLS},
 }
 
 
@@ -167,6 +173,12 @@ def unquote(value: str) -> str:
     if _is_fenced(value):
         return value[len(OPEN):len(value) - len(CLOSE)]
     return value
+
+
+def for_a_person(text: Any) -> str:
+    """*text* as a person reads it: each quoted value in quotation marks in
+    place of the fence, which is there for an agent."""
+    return str(text).replace(OPEN, "\u201c").replace(CLOSE, "\u201d")
 
 
 def unquote_arguments(arguments: Any) -> Any:
@@ -393,6 +405,7 @@ __all__ = [
     "fence_call_result",
     "fence_json_text",
     "fenced_copy",
+    "for_a_person",
     "for_agent",
     "install",
     "unquote",

@@ -224,8 +224,14 @@ class TestWhatGoesUp:
         assert set(printers) == {outbound_guard.machine_code(machine_fingerprint(a)),
                                  outbound_guard.machine_code(machine_fingerprint(registry.get("b")))}
         for p in printers.values():
-            assert set(p) == {"machine_code", "model", "shared_code"}
+            assert set(p) == {"machine_code", "model", "shared_code", "name_codes", "needs_repair"}
             assert p["model"] == "bambu_a1" and p["shared_code"].startswith("pc:")
+            # A name goes up only as a one-way code, never as the name.
+            assert all(c.startswith("nc:") and len(c) == 27 for c in p["name_codes"])
+        mine = printers[outbound_guard.machine_code(machine_fingerprint(a))]
+        assert mine["needs_repair"] is True and mine["name_codes"] == [courier.name_code("a")]
+        other = printers[outbound_guard.machine_code(machine_fingerprint(registry.get("b")))]
+        assert other["needs_repair"] is False
         # Taken once: the next sync carries no mark, only the announcements.
         assert courier.sync(db=db, registry=registry)["sent"] == 0
 
@@ -352,7 +358,13 @@ class TestTheAnswer:
                                  "created_at": time.time() - DAY}]
         out = pr.answer_identity(a, "q:" + "a" * 16, same=True, db=db)
         assert out["recorded"] is True and out["answer"] == "same" and out["linked"] is True
-        assert [c["path"] for c in account["calls"]] == [courier.ANSWER_PATH, courier.SYNC_PATH]
+        # The marks that came down changed what this computer holds, so it
+        # says so to the account at once: one more sync, never a third.
+        assert [c["path"] for c in account["calls"]] == [courier.ANSWER_PATH, courier.SYNC_PATH, courier.SYNC_PATH]
+        said = {p["machine_code"]: p["needs_repair"] for p in account["calls"][-1]["body"]["machines"]}
+        assert said[code] is True
+        before = {p["machine_code"]: p["needs_repair"] for p in account["calls"][1]["body"]["machines"]}
+        assert before[code] is False
         assert account["calls"][0]["body"] == {"question_id": "q:" + "a" * 16, "answer": "same"}
         assert out["condition"]["state"] == "needs_repair"
         assert "one record now" in out["next"]
@@ -686,3 +698,110 @@ def test_a_mark_made_while_a_sync_is_on_the_wire_is_sent_after_it(monkeypatch):
     assert wait_for(lambda: len(syncs) == 2), "the mark offered mid-sync was never sent"
     assert wait_for(lambda: courier._timer is None)
     assert len(syncs) == 2
+
+
+# ---------------------------------------------------------------------------
+# A mark made on the website reaches this computer with nobody at it
+# ---------------------------------------------------------------------------
+
+
+class TestAMarkMadeElsewhereIsAskedFor:
+    """The computer asks its account for marks on its own printers, says what
+    it holds, and asks again later."""
+
+    def test_a_name_goes_up_as_one_code_whatever_its_case_and_never_as_itself(self):
+        assert courier.name_code("Garage A1") == courier.name_code("  garage a1 ")
+        assert courier.name_code("Garage A1") != courier.name_code("Garage A2")
+        assert "garage" not in courier.name_code("Garage A1").lower()
+
+    def test_the_word_default_is_never_a_printers_name_when_it_has_another(self, db, signed_in, account, monkeypatch):
+        a = _machine("a")
+        reg = _Registry({"default": a, "garage": a})
+        courier.sync(db=db, registry=reg)
+        (said,) = account["calls"][-1]["body"]["machines"]
+        assert said["name_codes"] == [courier.name_code("garage")]
+
+    def test_a_printer_saved_only_under_the_word_is_still_asked_about(self, db, signed_in, account):
+        reg = _Registry({"default": _machine("a")})
+        courier.sync(db=db, registry=reg)
+        (said,) = account["calls"][-1]["body"]["machines"]
+        assert said["name_codes"] == [courier.name_code("default")]
+
+    def test_a_website_mark_is_held_here_and_the_account_is_told_at_once(self, db, signed_in, registry, account):
+        a = registry.get("a")
+        code = outbound_guard.machine_code(machine_fingerprint(a))
+        account["held"][code] = [{"source_id": "c" * 32, "status": "needed", "marked_at": time.time() - 60,
+                                 "created_at": time.time() - 60}]
+        courier.sync(db=db, registry=registry)
+        assert db.machine_condition(machine_fingerprint(a))["state"] == "needs_repair"
+        first, second = account["calls"]
+        held = lambda call: {p["machine_code"]: p["needs_repair"] for p in call["body"]["machines"]}  # noqa: E731
+        assert held(first)[code] is False and held(second)[code] is True
+        # Nothing changed since: one call, not two.
+        account["calls"].clear()
+        courier.sync(db=db, registry=registry)
+        assert len(account["calls"]) == 1
+
+    def test_asking_opens_no_printer_and_waits_as_long_as_the_account_says(self, db, signed_in, account, monkeypatch):
+        opened = []
+
+        def state():
+            opened.append(1)
+            return SimpleNamespace(state=SimpleNamespace(value="idle"))
+
+        a = _machine("a")
+        a.get_state = state
+        import kiln.server as srv
+
+        monkeypatch.setattr(srv, "_get_registry", lambda: _Registry({"a": a}))
+        monkeypatch.setattr("kiln.persistence.get_db", lambda: db)
+        import kiln.history_courier as hc
+
+        answered = hc._request
+
+        def with_a_wait(*args, **kw):
+            return {**answered(*args, **kw), "ask_again_s": 120}
+
+        monkeypatch.setattr(hc, "_request", with_a_wait)
+        assert courier.ask() == 120.0
+        assert opened == []
+
+    @pytest.mark.parametrize("said, waits", [(5, 60.0), (10**9, 3600.0), ("soon", 300.0), (True, 300.0), (None, 300.0)])
+    def test_a_wait_the_account_states_is_kept_within_bounds(self, db, signed_in, registry, account, monkeypatch, said, waits):
+        monkeypatch.setattr("kiln.persistence.get_db", lambda: db)
+        import kiln.history_courier as hc
+
+        answered = hc._request
+        monkeypatch.setattr(hc, "_request", lambda *a, **k: {**answered(*a, **k), "ask_again_s": said})
+        assert courier.ask() == waits
+
+    def test_a_miss_changes_nothing_here_and_is_asked_again(self, db, signed_in, registry, monkeypatch):
+        monkeypatch.setattr("kiln.persistence.get_db", lambda: db)
+        import kiln.history_courier as hc
+
+        def down(*a, **k):
+            raise OSError("no network")
+
+        monkeypatch.setattr(hc, "_request", down)
+        a = registry.get("a")
+        assert courier.ask() == courier.ASK_AGAIN_S
+        assert db.machine_condition(machine_fingerprint(a))["state"] == "ok"
+
+    def test_signed_out_nothing_is_asked(self, db, registry, account, monkeypatch):
+        monkeypatch.setattr("kiln.persistence.get_db", lambda: db)
+        monkeypatch.setattr(auth_session, "resolve_api_bearer",
+                            lambda *a, **k: auth_session.ApiBearer(token="", state="signed_out"))
+        assert courier.ask() == courier.ASK_AGAIN_S
+        assert account["calls"] == []
+
+    def test_what_is_said_here_after_a_mark_from_another_clock_is_the_latest(self, db, signed_in, registry, account):
+        """A mark made elsewhere can carry a time ahead of this computer's
+        clock.  "It works again", said here afterwards, still stands."""
+        a = registry.get("a")
+        code = outbound_guard.machine_code(machine_fingerprint(a))
+        ahead = time.time() + 900
+        account["held"][code] = [{"source_id": "d" * 32, "status": "needed", "marked_at": ahead, "created_at": ahead}]
+        courier.sync(db=db, registry=registry)
+        assert db.machine_condition(machine_fingerprint(a))["state"] == "needs_repair"
+        pr.mark(a, "clear", db=db)
+        assert db.machine_condition(machine_fingerprint(a))["state"] == "ok"

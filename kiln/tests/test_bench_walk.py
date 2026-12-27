@@ -294,6 +294,22 @@ class TestAWalkThroughTheTool:
                                   "is nothing to start. Printing is not affected.")
         assert printer.sent == [] and [a["op"] for a in servers.asks] == ["offer"]
 
+    def test_signed_out_the_person_is_told_to_sign_in_not_that_there_is_none(
+            self, printer, bench_tool, funnel, monkeypatch, tmp_path):
+        monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path / "nobody"))
+        out = bench_tool(lesson="walk", move="park")
+        assert out["step"] == "held" and out["lesson"] == "walk" and "`kiln_signin`" in out["next"]
+        assert out["ask"] == "Sign in to Kiln to teach it your printer. An account is free and takes a minute."
+        assert funnel() == {"held|walk|signin": 1} and printer.sent == []
+
+    def test_servers_that_do_not_answer_are_not_read_as_none_on_offer(self, printer, servers, bench_tool, monkeypatch):
+        import kiln.server as srv
+
+        monkeypatch.setattr(srv, "_pro_api_call", lambda *_a, **_k: {
+            "status": "error", "code": "SERVER_UNREACHABLE", "why": "offline", "error": "no answer"})
+        out = bench_tool(lesson="walk", move="park")
+        assert out["step"] == "held" and out["retryable"] is True and "this computer is offline" in out["ask"]
+
     def test_a_walk_needs_a_move(self, printer, servers, bench_tool):
         out = bench_tool(lesson="walk")
         assert out["success"] is False and out["error"]["code"] == "INVALID_ARGS" and servers.asks == []

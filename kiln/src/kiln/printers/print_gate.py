@@ -2301,7 +2301,9 @@ def run_adapter_gate(
         if inspected and not verdict.get("blocked"):
             _TEMP_UNCHECKED.set(material_temp_unchecked(printer_id, material_id))
         if inspected and not verdict.get("blocked") and _bed_was_unknown(verdict):
-            judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
+            # The same start is judged again, so with the same macros in hand.
+            with judged_on(adapter):
+                judged = _unknown_bed_verdict(adapter, inspected, file_name, printer_id, override, plate_number)
             if judged is not None and (judged.get("blocked") or not verdict.get("overridden")):
                 verdict = judged
             elif judged is not None:

@@ -678,6 +678,8 @@ def printer_bench(
             session = _walk_session(target_name, adapter, unit, moving)
             if session is None:
                 return _walk_not_on_offer(target_name, adapter, moving)
+            if session.get("hold"):
+                return _held(WALK, target_name, session["hold"])
             if session.get("owner_unconfirmed"):
                 return _walk_owner_unconfirmed(target_name, adapter, moving)
         if session is None and wanted == LIMITS:
@@ -697,19 +699,7 @@ def printer_bench(
                     "so it cannot say what the session would teach; try again when online.", code="BENCH_NO_VERDICT")
             hold = bench.session_hold(verdict)
             if hold is not None:
-                # The service's own sentence, said as written, and the one
-                # thing to do next.  Nothing is marked: the session starts
-                # the next time it is asked for.
-                tool = str(hold.get("tool") or "")
-                bench.count("held", MOTION, bench.hold_kind(hold.get("code")))
-                return {
-                    "success": True, "step": "held", "printer_name": target_name, "hold": str(hold["code"]),
-                    "ask": str(hold["sentence"]), "images": [], "learned": [],
-                    "retryable": bool(hold.get("retryable")),
-                    **({"upgrade_url": hold["upgrade_url"]} if hold.get("upgrade_url") else {}),
-                    "next": (f"Relay the ask word for word. Then call `{tool}`, and call printer_bench again." if tool
-                             else "Relay the ask word for word. Call printer_bench again when it can start."),
-                }
+                return _held(MOTION, target_name, hold)
             bed = bench.bed_of(printer_id)
             if not bed:
                 return _srv._error_dict(f"Kiln's catalog has no plate size for {printer_id}, so the zone drawing cannot be made.",
@@ -719,6 +709,7 @@ def printer_bench(
             if not blanks:
                 bench.note_offer(unit, answer="done")
             if not asked:
+                bench.drop_waiting_offer(unit, MOTION)
                 name = bench._display_name(printer_id)
                 lead = (f"Kiln already knows how the {name} moves its head. " if not blanks
                         else f"There is nothing more for a session to teach Kiln about how the {name} moves. ")
@@ -747,6 +738,21 @@ def printer_bench(
         return _srv._error_dict(f"The bench session didn't finish: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
 
 
+def _held(lesson: str, name: str, hold: dict[str, Any]) -> dict[str, Any]:
+    """*lesson* cannot start yet: why, said as written, and the one thing to
+    do next.  Nothing is marked: it starts the next time it is asked for."""
+    tool = str(hold.get("tool") or "")
+    bench.count("held", lesson, bench.hold_kind(hold.get("code")))
+    return {
+        "success": True, "step": "held", "lesson": lesson, "printer_name": name, "hold": str(hold["code"]),
+        "ask": str(hold["sentence"]), "images": [], "learned": [],
+        "retryable": bool(hold.get("retryable")),
+        **({"upgrade_url": hold["upgrade_url"]} if hold.get("upgrade_url") else {}),
+        "next": (f"Relay the ask word for word. Then call `{tool}`, and call printer_bench again." if tool
+                 else "Relay the ask word for word. Call printer_bench again when it can start."),
+    }
+
+
 def _status_answer(name: str, unit: str, answer: Any) -> dict[str, Any]:
     """Keep the person's yes or no to the question a reply asked about what
     Kiln reads from the printer, and tell them what Kiln's servers said that
@@ -769,6 +775,7 @@ def _advance(session: dict[str, Any], adapter: Any, answer: Any,
              gcode_paths: list[str] | None = None) -> dict[str, Any]:  # noqa: C901 -- one step per branch
     from kiln import plate_state
 
+    bench.drop_waiting_offer(session["unit"], session.get("lesson", MOTION))
     if session.get("lesson") == LIMITS:
         return _advance_limits(session, adapter, answer, gcode_paths)
     if session.get("lesson") == WALK:
@@ -1632,12 +1639,14 @@ def _walk_model(adapter: Any, name: str) -> str:
 
 
 def _walk_session(name: str, adapter: Any, unit: str, move: str) -> dict[str, Any] | None:
-    """A new walk of *move*, or ``None`` when Kiln has none on offer for this
-    printer and move."""
+    """A new walk of *move*, ``None`` when Kiln has none on offer for this
+    printer and move, or why nobody could say (``hold``)."""
     from kiln import plate_state
     from kiln.printers.motion_walk import walk_offer
 
     offered = walk_offer(adapter, move)
+    if offered.get("miss") is not None:
+        return {"lesson": WALK, "hold": bench.hold_for_miss(offered["miss"])}
     if offered.get("offered") is not True:
         return None
     if offered.get("owner_to_confirm"):

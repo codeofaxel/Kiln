@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import pytest
 
 from kiln import self_update
-from tests._camera_addon_fakes import NO_BUILD_ANSWERS
+from tests._camera_addon_fakes import NO_BUILD_ANSWERS, PIP_PASSED_OVER
 
 
 @dataclass
@@ -160,13 +160,19 @@ def test_run_installer_stops_at_no_connection_and_says_so():
     assert out.tail.splitlines()[0] == "b" and len(out.tail.splitlines()) == 3
 
 
-def _answers(*outputs):
-    """A runner whose Nth command answers the Nth output (``""`` succeeds), recording each command."""
+def _answers(*outputs, account=PIP_PASSED_OVER):
+    """A runner whose Nth command answers the Nth output (``""`` succeeds), recording each command.
+
+    A command run again for its detailed account answers as it did, with *account* beside it.
+    """
     calls = []
+    said_by = {}
 
     def run(cmd, **kw):
+        if "-vv" in cmd:
+            return _Proc(1, account, said_by[cmd[0]])
         calls.append(cmd)
-        said = outputs[len(calls) - 1]
+        said = said_by[cmd[0]] = outputs[len(calls) - 1]
         return _Proc(0, "done\n", "") if said == "" else _Proc(1, "", said)
 
     run.calls = calls  # type: ignore[attr-defined]
@@ -177,6 +183,45 @@ def _answers(*outputs):
 def test_run_installer_reads_no_build_in_each_installers_words(installer):
     out = self_update.run_installer([["only"]], runner=_answers(NO_BUILD_ANSWERS[installer]))
     assert (out.ok, out.offline, out.no_build, out.argv) == (False, False, True, ["only"])
+
+
+#: pip's detailed account where it could not read the package index, or read something else in its place.
+_READ_NOTHING = {
+    "a sign-in page": "  Skipping link: not a file: http://hotel.example/login (from http://hotel.example/simple/thing/)",
+    "refused": "Could not fetch URL https://pypi.org/simple/thing/: 403 Client Error: Forbidden for url - skipping",
+    "nothing said": "",
+}
+
+
+@pytest.mark.parametrize("account", sorted(_READ_NOTHING))
+def test_pip_that_was_shown_nothing_says_nothing_about_this_computer(account):
+    """The failure is reported as offline, not as no build."""
+    run = _answers(NO_BUILD_ANSWERS["pip"], account=_READ_NOTHING[account])
+    out = self_update.run_installer([["pip"]], runner=run)
+    assert (out.ok, out.no_build, out.offline) == (False, False, True)
+
+
+def test_the_next_installer_is_tried_after_one_that_could_not_read_the_index():
+    """One installer's index can be a mirror the other does not use."""
+    out = self_update.run_installer([["pip"], ["uv"]], runner=_answers(NO_BUILD_ANSWERS["pip"], "", account=""))
+    assert (out.ok, out.argv) == (True, ["uv"])
+    gone = _answers(NO_BUILD_ANSWERS["pip"], "Because thing was not found in the package registry", account="")
+    out = self_update.run_installer([["pip"], ["uv"]], runner=gone)
+    assert (out.no_build, out.offline, out.argv) == (False, True, ["pip"])
+
+
+def test_an_index_that_answers_the_second_time_adds_the_package():
+    def run(cmd, **kw):
+        return _Proc(0, "done\n", "") if "-vv" in cmd else _Proc(1, "", NO_BUILD_ANSWERS["pip"])
+
+    assert self_update.run_installer([["pip"]], runner=run).ok
+
+
+def test_versions_the_index_has_and_kiln_does_not_take_are_not_this_computers_fault():
+    said = "ERROR: Could not find a version that satisfies the requirement thing<2 (from versions: 2.0, 2.1)\n" \
+           "ERROR: No matching distribution found for thing<2"
+    out = self_update.run_installer([["pip"]], runner=_answers(said))
+    assert (out.ok, out.no_build, out.offline) == (False, False, False)
 
 
 def test_no_connection_outranks_no_build():

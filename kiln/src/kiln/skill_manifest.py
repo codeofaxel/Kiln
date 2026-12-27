@@ -395,9 +395,9 @@ class SkillManifest:
             ),
             "self_update": "upgrade_kiln() — update Kiln itself, then restart_server() to run it",
             "camera_addon": (
-                "upgrade_kiln(addon=\"camera\", confirm=true) — after the person says yes, adds "
-                "Kiln's free camera add-on that a camera_addon block offers; no restart, and "
-                "fine while a print runs"
+                "upgrade_kiln(addon=\"camera\", confirm=true) — adds Kiln's free camera add-on when "
+                "a camera_addon block names this call, after the person says yes; Kiln adds it by "
+                "itself when a camera is opened, so most people are never asked"
             ),
             "sign_in": "kiln_signin() — browser sign-in for hosted features (poll with kiln_signin_poll())",
             "fleet": "printer_status() — lists the printers set up and reads one (printer_name=...), on any plan; several printers' live state in one answer (printer_names=...) and job routing are Business+",

@@ -373,9 +373,10 @@ def _bed_given(bed_mm: Any, bed_source: str | None, bed_confirmed: bool) -> tupl
     """
     try:
         bed = tuple(float(side) for side in bed_mm)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         bed = ()
-    if len(bed) != 3 or min(bed) < _BED_MIN_MM or max(bed) > _BED_MAX_MM:
+    # Each side inside the range, so one that is no number at all is refused.
+    if len(bed) != 3 or not all(_BED_MIN_MM <= side <= _BED_MAX_MM for side in bed):
         return None, _refused(
             "INVALID_BED",
             f"bed_mm is the bed's size in mm, [x, y, z], each between {_BED_MIN_MM:g} and {_BED_MAX_MM:g}.",
@@ -457,7 +458,7 @@ def set_printer_model(
     its model takes the statement back.
     A printer outside the catalog with no file gets its bed from
     *bed_mm*: the size its maker publishes, *bed_source* saying where, and
-    *bed_confirmed* the person's yes (:func:`_bed_given`); *replace* also
+    *bed_confirmed* the person's yes (:func:`_bed_given`); only *replace*
     lets it correct a bed already recorded.  A catalog printer's bed is
     the catalog's, and is never taken from a caller, except for a printer
     built in several sizes, where *bed_mm* is the one of its maker's sizes
@@ -640,12 +641,16 @@ def set_printer_model(
     # A previous value Kiln does not recognize was never doing anything.
     previous_key = (resolve_declared_model(previous)[0] or _known_locally(previous)) if previous else None
     stated = _kit_size_held(key, target) if in_catalog else _held_bed(key)
-    if bed is not None and stated is not None and not replace and _bed_differs_from(bed, stated):
-        return refused(
-            "BED_ALREADY_SET",
-            f"Kiln already holds a {_mm(stated)} bed for {key}, and this says {_mm(bed)}.  Nothing was "
-            "changed; pass replace=True if the new size is right.",
-        )
+    if bed is not None and stated is not None and not replace:
+        if _bed_differs_from(bed, stated):
+            return refused(
+                "BED_ALREADY_SET",
+                f"Kiln already holds a {_mm(stated)} bed for {key}, and this says {_mm(bed)}.  Nothing was "
+                "changed; pass replace=True if the new size is right.",
+            )
+        # The same size again: the one on record stays as it was written.
+        bed = None
+        notes = [f"Kiln already holds its {_mm(stated)} bed.", *notes]
     disagreement = _serial_check(entry, key) if in_catalog else None
     statement: dict[str, Any] | None = None
     if disagreement is not None and (owner_says_so or said_by is not None):

@@ -19,6 +19,7 @@ from requests.exceptions import ConnectionError as ReqConnectionError
 from requests.exceptions import ReadTimeout, RequestException, Timeout
 
 from kiln import plain_words as _plain_words
+from kiln.photo_privacy import picture_kind
 from kiln.printer_backends import REQUEST_OFFERS, backend_for
 from kiln.printers import read_back
 from kiln.printers.base import (
@@ -46,17 +47,23 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    camera_request,
     head_of,
     may_send_again,
     not_sent_again,
+    nothing_behind_state,
     over_cap,
+    picture_from_answer,
+    refuse_on_a_print,
     reported_bytes,
     where_parts,
     write_capped,
 )
+from kiln.printers.camera_places import from_here, names_a_machine
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.printers.safe_motion import firmware_resume_commands, resume_height_limit, resume_height_line
 from kiln.quoted_text import fence
+from kiln.spool_said import from_filament_manager
 
 try:
     import websocket as _ws_mod  # websocket-client
@@ -542,10 +549,20 @@ class OctoPrintSockJSMonitor:
 # ---------------------------------------------------------------------------
 
 
+#: How long Kiln waits to connect to OctoPrint, or its camera, for where the camera is.
+_CAMERA_CONNECT_S = 3.0
+#: How long the camera's place in OctoPrint's settings is taken as still true.
+_CAMERA_PLACE_S = 60.0
+_NO_PICTURE = (
+    "The printer's camera answered, but gave no picture. Check that the camera is running in OctoPrint, then try again."
+)
+
+
 class OctoPrintAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the OctoPrint REST API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("OctoPrint's API reports no head position, so its owner teaches Kiln the "
@@ -586,6 +603,14 @@ class OctoPrintAdapter(PrinterAdapter):
                 "http": _http_proxy,
                 "https": _https_proxy,
             }
+
+        #: A camera OctoPrint's settings place elsewhere is read over this one, which holds no key.
+        self._camera_session: requests.Session = requests.Session()
+        self._camera_session.verify = verify_ssl
+        self._camera_session.proxies = dict(self._session.proxies)
+        #: Where the last picture came from, when that was not beside OctoPrint.
+        self._camera_elsewhere: str | None = None
+        self._camera_place_read_at: float = 0.0
 
         # Push monitoring (SockJS) -- disabled by default.
         self._sockjs_monitor: OctoPrintSockJSMonitor | None = None
@@ -649,6 +674,15 @@ class OctoPrintAdapter(PrinterAdapter):
         if self._sockjs_monitor is not None:
             self._sockjs_monitor.stop()
             self._sockjs_monitor = None
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        if self._sockjs_monitor is not None:
+            # Signed in once, when it was opened.
+            self.disable_push_monitoring()
+            self.enable_push_monitoring()
 
     # ------------------------------------------------------------------
     # Internal HTTP helpers
@@ -827,10 +861,9 @@ class OctoPrintAdapter(PrinterAdapter):
             payload = self._get_json("/api/printer")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
+            if exc.http_status == 409:  # OctoPrint's answer when it has no printer to read
+                return nothing_behind_state(self._why_no_printer())
             raise
 
         if self._keep_for_report("printer", payload):
@@ -864,6 +897,19 @@ class OctoPrintAdapter(PrinterAdapter):
             chamber_temp_target=chamber.get("target") if isinstance(chamber, dict) else None,
         )
 
+    def _why_no_printer(self) -> str:
+        """That OctoPrint has no printer connected, with its own reason when it gives one, and what to do."""
+        try:
+            reason = _safe_get(self._get_json("/api/job"), "error", default="")
+        except PrinterError:
+            reason = ""
+        because = f": {fence(reason.strip()[:300])}" if isinstance(reason, str) and reason.strip() else ""
+        first = "Find out what caused that and put it right first. Then check" if because else "Check"
+        return (
+            f"OctoPrint is running, but it isn't connected to the printer{because}. {first} that the printer is "
+            "switched on and its USB cable is in, and press Connect in OctoPrint."
+        )
+
     def _state_from_push_cache(self) -> PrinterState | None:
         """Build a :class:`PrinterState` from the SockJS push cache."""
         if self._sockjs_monitor is None or not self._sockjs_monitor.connected:
@@ -886,6 +932,9 @@ class OctoPrintAdapter(PrinterAdapter):
         flags = state_obj.get("flags", {}) if isinstance(state_obj, dict) else {}
         if not isinstance(flags, dict):
             flags = {}
+
+        if flags.get("error") or flags.get("closedOrError"):
+            return None  # Read over HTTP, where OctoPrint says why
 
         status = _map_flags_to_status(flags)
 
@@ -1592,27 +1641,91 @@ class OctoPrintAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def get_snapshot(self) -> bytes | None:
-        """Capture a webcam snapshot from OctoPrint.
+        """Capture a webcam snapshot: beside OctoPrint, else where OctoPrint's own settings place the camera."""
+        if self._camera_elsewhere:
+            if time.monotonic() - self._camera_place_read_at >= _CAMERA_PLACE_S:
+                self._camera_elsewhere = self._camera_in_settings("snapshotUrl") or self._camera_elsewhere
+                self._camera_place_read_at = time.monotonic()
+            try:
+                return self._picture_at(self._camera_elsewhere)
+            except (PrinterError, RequestException):
+                self._camera_elsewhere = None
+        try:
+            return self._picture_beside_octoprint()
+        except CameraStreamError as exc:
+            elsewhere = self._camera_in_settings("snapshotUrl") if exc.code == CAMERA_REFUSED else None
+            if elsewhere is None:
+                raise
+            try:
+                picture = self._picture_at(elsewhere)
+            except (PrinterError, RequestException):
+                logger.debug("No picture where OctoPrint's settings place the camera", exc_info=True)
+                raise exc from None
+            self._camera_elsewhere, self._camera_place_read_at = elsewhere, time.monotonic()
+            return picture
 
-        The camera is read at OctoPrint's own address, so a connection that
-        cannot be made is the printer not answering; an answer with no
-        picture, or none in time, is the camera's own failure.
+    def _camera_in_settings(self, which: str) -> str | None:
+        """Where OctoPrint's settings place its camera, as this computer reaches it; ``None`` when they don't say.
+
+        *which* is ``snapshotUrl`` or ``streamUrl``.
+        """
+        try:
+            answer = self._session.get(self._url("/api/settings"), timeout=(_CAMERA_CONNECT_S, 10))
+            listed = str(((answer.json() if answer.ok else {}).get("webcam") or {}).get(which) or "").strip()
+        except (RequestException, ValueError, AttributeError):
+            return None
+        if not listed:
+            return None
+        return from_here(listed, self._host) if names_a_machine(listed) else self._url(f"/{listed.lstrip('/')}")
+
+    def _camera_get(self, address: str) -> requests.Response:
+        """A streamed GET of a camera address, with no key and no redirect followed."""
+        asked = camera_request(address, self._camera_session)
+        return self._camera_session.send(
+            asked.request, stream=True, timeout=(_CAMERA_CONNECT_S, 10), allow_redirects=False
+        )
+
+    def _picture_at(self, address: str) -> bytes:
+        """The picture at a camera address: a still, or a video stream's first frame, read within a bound."""
+        response = self._camera_get(address)
+        try:
+            kind = str(response.headers.get("Content-Type") or "")
+            picture = picture_from_answer(response.iter_content(8192), kind) if response.ok else None
+        finally:
+            response.close()
+        if not picture or picture_kind(picture) is None:
+            raise CameraStreamError(_NO_PICTURE, code=CAMERA_REFUSED, detail=f"HTTP {response.status_code}, no picture")
+        return picture
+
+    def _is_video(self, address: str) -> bool:
+        """Whether *address* answers as a video stream, read from how its answer starts."""
+        try:
+            response = self._camera_get(address)
+        except (PrinterError, RequestException):
+            return False
+        try:
+            return bool(response.ok) and str(response.headers.get("Content-Type") or "").lower().startswith("multipart/")
+        finally:
+            response.close()
+
+    def _picture_beside_octoprint(self) -> bytes | None:
+        """The picture at OctoPrint's own address.
+
+        A connection that cannot be made is the printer not answering; an
+        answer with no picture, or none in time, is the camera's own failure.
         """
         try:
             response = self._session.get(
                 self._url("/webcam/?action=snapshot"),
                 timeout=10,
             )
-            if response.ok and response.content:
-                return response.content
-            if not response.ok:
-                raise CameraStreamError(
-                    "The printer's camera answered, but gave no picture. Check that the camera is running "
-                    "in OctoPrint, then try again.",
-                    code=CAMERA_REFUSED,
-                    detail=f"HTTP {response.status_code} on GET /webcam/?action=snapshot",
-                )
-            return None
+            if response.ok and not response.content.lstrip().startswith(b"<"):
+                return response.content or None
+            raise CameraStreamError(  # an error, or a web page
+                _NO_PICTURE,
+                code=CAMERA_REFUSED,
+                detail=f"HTTP {response.status_code} on GET /webcam/?action=snapshot",
+            )
         except PrinterError:
             raise
         except ReadTimeout as exc:
@@ -1645,19 +1758,23 @@ class OctoPrintAdapter(PrinterAdapter):
     # ------------------------------------------------------------------
 
     def get_stream_url(self) -> str | None:
-        """Return the MJPEG stream URL for OctoPrint's webcam."""
-        return f"{self._host}/webcam/?action=stream"
+        """The camera's video: beside OctoPrint, else where OctoPrint's own settings place it when video answers there."""
+        beside = f"{self._host}/webcam/?action=stream"
+        listed = self._camera_in_settings("streamUrl")
+        if listed is None or listed == beside or self._is_video(beside) or not self._is_video(listed):
+            return beside
+        return listed
 
     camera_check_ids: ClassVar[tuple[str, ...]] = ("octoprint_webcam_stream",)
 
     def camera_probes(self) -> list[Any]:
-        """The one address this adapter opens for OctoPrint's webcam."""
+        """The address this adapter opens for OctoPrint's webcam."""
         from kiln.camera_check import CameraProbe
 
         return [
             CameraProbe(
                 "octoprint_webcam_stream",
-                f"{self._host}/webcam/?action=stream",
+                self.get_stream_url(),
                 "OctoPrint's own configuration reference (config.yaml, webcam section) gives "
                 "the stream as the MJPG-Streamer path ?action=stream on the stream host; this "
                 "adapter has always opened it as /webcam/?action=stream on the printer's own "
@@ -1685,6 +1802,14 @@ class OctoPrintAdapter(PrinterAdapter):
                 "Filament sensor query failed (plugin may not be installed)",
                 exc_info=True,
             )
+            return None
+
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The spool selected for the first tool in the Filament Manager plugin, when it is installed."""
+        try:
+            return from_filament_manager(self._get_json("/plugin/filamentmanager/selections").get("selections"))
+        except Exception:  # noqa: BLE001 -- most OctoPrints have no such plugin
+            logger.debug("no selected spool read from Filament Manager", exc_info=True)
             return None
 
     # -- bed mesh (optional) -----------------------------------------------
@@ -1755,9 +1880,7 @@ class OctoPrintAdapter(PrinterAdapter):
     ) -> FirmwareUpdateResult:
         """Trigger an update via OctoPrint's Software Update plugin."""
         try:
-            state = self.get_state()
-            if state.effective_state == PrinterStatus.PRINTING:
-                raise PrinterError("Kiln can't update the firmware while printing. Wait for the current print to finish.")
+            refuse_on_a_print(self.get_state(), "update the firmware")
         except PrinterError:
             raise
         except Exception as exc:

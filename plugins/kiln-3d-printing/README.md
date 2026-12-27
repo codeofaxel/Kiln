@@ -33,4 +33,8 @@ This plugin has one connector, Kiln's own server , and four skills that tell Cla
 - Asking for a price sends the model file to a print service. Orders are placed at kiln3d.com, never by Claude.
 - Privacy policy: https://www.kiln3d.com/privacy
 
+## What these tools can change
+
+They save designs and versions to your Kiln account, and archive one if you choose. They start, pause, resume and cancel prints on your own printer. They share a design (Kiln can send the invitation by email) or make it public, and undo either. They post change requests and reviews on shared designs, block another account, and report someone's content to Kiln. They send a model file to the print service for a price, and open Kiln's checkout or billing page. No tool deletes a design or your account, and no tool places or pays for an order.
+
 Kiln is made by Hadron Labs Inc. and is open source. It is independent of Anthropic and of the printer makers named here. Questions: adam@kiln3d.com

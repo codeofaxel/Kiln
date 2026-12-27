@@ -143,10 +143,15 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "resume_print": frozenset({"printer_name"}),
         "cancel_print": frozenset({"printer_name"}),
         "cancel_queued_job": frozenset({"job_id"}),
-        # The printer's own record on this computer: the web's rename button
-        # and its model picker, which names a catalog model only.
+        # The printer's own record on this computer: the web's rename button,
+        # its model picker, and the bed of a printer outside the catalog, whose
+        # first print waits for it.  Such a bed is taken with its source and the
+        # person's yes, and no call here changes or puts aside a size on record
+        # (:func:`bridge_refusal`, :func:`_model_change_kept_here`).
         "rename_printer": frozenset({"printer_name", "new_name"}),
-        "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
+        "set_printer_model": frozenset({
+            "printer_model", "printer_name", "replace", "bed_mm", "bed_source", "bed_confirmed",
+        }),
         # The file the printer is printing, for the web's live layer view.
         "publish_print_twin": frozenset({"printer_name"}),
         # A model file of the person's own, found here by its name, and the
@@ -220,7 +225,46 @@ def bridge_refusal(tool: str, args: Any) -> dict | None:
             "code": BRIDGE_REFUSED_CODE,
             "argument": extra[0],
         }
+    if args.get("bed_mm") is not None and args.get("replace"):
+        return {
+            "message": (
+                "Kiln on this computer does not let the web or an app replace a bed size it has on record; "
+                "that is changed only on this computer. Nothing was run."
+            ),
+            "tool": tool,
+            "code": BRIDGE_REFUSED_CODE,
+            "argument": "replace",
+        }
     return None
+
+
+#: The code of a change to a printer's model or bed taken only on this computer.
+ONLY_ON_THIS_COMPUTER = "ONLY_ON_THIS_COMPUTER"
+
+
+def _model_change_kept_here(args: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The refusal of a relayed ``set_printer_model`` that would put aside, or
+    choose, a bed size this computer is the one to know; ``None`` when it may
+    run.  Another model takes the size on record with it, so one is taken from
+    away only when the catalog holds its bed; and which of its maker's sizes a
+    printer was built in is read from the printer, or said here."""
+    from kiln.printer_profile_ids import resolve_declared_model
+    from kiln.printers.bed_fit import kit_beds
+
+    row = resolve_declared_model(str(args.get("printer_model") or ""))[0]
+    if args.get("replace") and row is None:
+        said = (
+            "The Kiln on the computer connected to this printer doesn't have that model in its catalog, so nothing "
+            "was changed. Update Kiln on that computer, then choose the model again."
+        )
+    elif args.get("bed_mm") is not None and row is not None and kit_beds(row):
+        said = (
+            "This printer is built in several sizes, and which one it is gets set on the computer connected to it. "
+            "Nothing was changed."
+        )
+    else:
+        return None
+    return {"success": False, "applied": False, "code": ONLY_ON_THIS_COMPUTER, "error": said}
 
 
 def handle_relay_request(
@@ -280,6 +324,8 @@ def handle_relay_request(
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
+        if tool == "set_printer_model" and (kept := _model_change_kept_here(args)) is not None:
+            return {"request_id": request_id, "ok": True, "result": kept}
         if tool == "slice_and_print" and not token:
             # The only file a relayed print can name is a saved make.
             return {"request_id": request_id, "ok": True, "result": _print_refusal(
@@ -623,12 +669,9 @@ def _at_rest(adapter: Any) -> bool:
     printer at work, one showing a fault with its job still there, or one that
     does not say, is asked nothing about its bed and has no answer about it
     taken: what is on the bed may be that job."""
-    from kiln.printers.base import PrinterStatus, confirmed_state_of
+    from kiln.printers.base import reading_is_at_rest
 
-    reading = adapter.get_state()
-    # A connection that has carried no reading yet says nothing.
-    heard = reading.tool_temp_actual is not None or reading.state_age_seconds is not None
-    return heard and confirmed_state_of(reading) in (PrinterStatus.IDLE, PrinterStatus.ERROR)
+    return reading_is_at_rest(adapter.get_state())
 
 
 def bed_to_ask_about(printer_name: Any) -> dict[str, Any] | None:
@@ -1484,6 +1527,24 @@ class BridgeClient:
                 await asyncio.to_thread(self._sync_saved_printers)
                 await self._announce_if_changed(ws)
 
+    async def _ask_for_marks(self, ws) -> None:
+        """While this connection lives, ask the person's account for the marks
+        made on these printers elsewhere, on the website or at another
+        computer, so that one holds here with nobody at this computer: once
+        the printers are announced, again when the list changes, and every so
+        often (:func:`kiln.machine_repair_courier.ask`).  On a worker thread,
+        never on the receive loop."""
+        from kiln import machine_repair_courier
+
+        while getattr(self, "_ws", None) is ws:
+            if not getattr(self, "_announced", None):
+                await asyncio.sleep(1.0)
+                continue
+            asked_for = self._announced
+            again = time.monotonic() + await asyncio.to_thread(machine_repair_courier.ask)
+            while time.monotonic() < again and self._announced == asked_for and self._ws is ws:
+                await asyncio.sleep(1.0)
+
     async def _announce(self, ws, printers: tuple[str, ...]) -> None:
         """Tell the relay which printers are here, and that this computer
         has a screen a print's code can be shown on, when it has one, and
@@ -1669,6 +1730,7 @@ class BridgeClient:
                     # And any printer saved later, for as long as this
                     # connection lives.
                     watch = asyncio.create_task(self._watch_saved_printers(ws))
+                    asks = asyncio.create_task(self._ask_for_marks(ws))
                     backoff = 1.0
                     refusals = 0
                     probed = False
@@ -1686,6 +1748,7 @@ class BridgeClient:
                         self._ws = None
                         announce.cancel()
                         watch.cancel()
+                        asks.cancel()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1879,6 +1942,8 @@ def write_bridge_state(
     :mod:`kiln.bridge_version`).  Written on connect and on drop — never per
     relayed call, so nothing about a print touches this file.
     """
+    from kiln.serve_siblings import TAKES_SAVED_LOGINS
+
     try:
         prev = read_bridge_state()
         now = time.time()
@@ -1893,6 +1958,8 @@ def write_bridge_state(
             "pid": os.getpid(), "connected": bool(connected),
             "since": since, "updated": now,
             "version": _running_version(),
+            # Read by the save doors: one without it is told to restart.
+            TAKES_SAVED_LOGINS: True,
         }
         # A relay refusal and "connected" cannot both be true, so a connect
         # drops one; a LOCAL refusal (the tools never loaded) is the fact a

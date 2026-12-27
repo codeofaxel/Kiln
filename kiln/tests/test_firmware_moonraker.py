@@ -326,11 +326,28 @@ class TestMoonrakerUpdateFirmware:
 class TestMoonrakerRollbackFirmware:
     """Tests for rollback_firmware()."""
 
+    @staticmethod
+    def _printer(doing: str):
+        return _by_path({
+            "/printer/info": _mock_response(json_data={"result": {"state": "ready", "state_message": ""}}),
+            "/printer/objects/query": _mock_response(json_data={"result": {"status": {"print_stats": {"state": doing}}}}),
+            "/machine/update/": _mock_response(json_data={"result": "ok"}),
+        })
+
+    @pytest.mark.parametrize("doing", ["printing", "paused"])
+    def test_refuses_with_a_print_on_the_printer(self, doing: str) -> None:
+        adapter = _adapter()
+        with (
+            mock.patch.object(adapter._session, "request", side_effect=self._printer(doing)) as asked,
+            pytest.raises(PrinterError, match="can't roll back the firmware while printing or paused"),
+        ):
+            adapter.rollback_firmware("klipper")
+        assert not any("rollback" in str(call) for call in asked.call_args_list)
+
     def test_rollback_success(self) -> None:
         adapter = _adapter()
-        resp = _mock_response(json_data={"result": "ok"})
 
-        with mock.patch.object(adapter._session, "request", return_value=resp):
+        with mock.patch.object(adapter._session, "request", side_effect=self._printer("standby")):
             result = adapter.rollback_firmware("klipper")
 
         assert result.success is True

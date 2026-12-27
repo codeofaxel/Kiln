@@ -698,6 +698,23 @@ def _ensure_start_temperatures(settings: dict[str, str]) -> None:
         settings["start_gcode"] = with_file_checks(checks, floor)
 
 
+#: What a print ends with when nothing says otherwise: both heaters off, the
+#: head sent off the part, the motors released.  ``\\n`` stays escaped, the
+#: same rule :func:`start_floor` follows.
+END_FLOOR = "M104 S0\\nM140 S0\\nG28 X0\\nM84"
+
+
+def _ensure_heaters_off_at_the_end(settings: dict[str, str]) -> None:
+    """Give a profile with no end routine :data:`END_FLOOR`, in place.
+
+    A profile that states an end, including the empty string, is left alone,
+    and so is one that states an empty start: its start and end are put around
+    the print afterwards (:mod:`kiln.printers.bambu_3mf`).
+    """
+    if "end_gcode" not in settings and settings.get("start_gcode") != "":
+        settings["end_gcode"] = END_FLOOR
+
+
 def start_floor(settings: Mapping[str, str]) -> str | None:
     """The warm-up floor :func:`_ensure_start_temperatures` writes for *settings*.
 
@@ -1731,6 +1748,7 @@ def _apply_profile_invariants(settings: dict[str, str]) -> None:
     """
     ensure_layer_e_reset(settings)
     _ensure_start_temperatures(settings)
+    _ensure_heaters_off_at_the_end(settings)
     _ensure_speed_coverage(settings)
     _ensure_wall_mode(settings)
 

@@ -106,7 +106,9 @@ def _estimate_slice(input_path: str, **kwargs: Any) -> tuple[Any, dict | None, d
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
-    result, err, info = _placed_slice(input_path, finish=False, **kwargs)
+    # Stated false: this function answers an occupied plate itself, below,
+    # with the estimate's own note.
+    result, err, info = _placed_slice(input_path, finish=False, starts_nothing=False, **kwargs)
     placement_info = info.get("placement") if isinstance(info, dict) else None
     code = (err.get("error") or {}).get("code") if isinstance(err, dict) else None
     # Judged by the refusal's own code, never by which gate ran last: the
@@ -122,7 +124,7 @@ def _estimate_slice(input_path: str, **kwargs: Any) -> tuple[Any, dict | None, d
     )
     if not plate_refused:
         return result, err, info
-    result, err, info = _placed_slice(input_path, plate_gate=False, finish=False, **kwargs)
+    result, err, info = _placed_slice(input_path, plate_gate=False, finish=False, starts_nothing=False, **kwargs)
     if err is None:
         info["plate_note"] = EMPTY_PLATE_ESTIMATE_NOTE
     return result, err, info

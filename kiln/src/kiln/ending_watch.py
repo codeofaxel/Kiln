@@ -240,10 +240,8 @@ def _stamp_start_from_row(adapter: Any, row: dict[str, Any]) -> None:
         from kiln.printers.progress_motion import note_job_start
 
         created = float(row.get("created_at") or 0.0)
-        if created <= 0:
-            return
-        age = max(0.0, time.time() - created)
-        note_job_start(adapter, None, at=time.monotonic() - age)
+        if created > 0:
+            note_job_start(adapter, None, at=created)
     except Exception:  # noqa: BLE001
         logger.debug("ending watch: start stamp failed", exc_info=True)
 
@@ -263,6 +261,8 @@ def watch(
     Pure enough to drive from a test: the sleeper, the clock, the adapter
     resolver and the pending-row reader are all injectable.
     """
+    from kiln.printers.base import status_is_unreachable
+
     began = clock()
     # Phase 1: the starting process is alive and watching; hold nothing.
     while parent_pid > 0 and _pid_alive(parent_pid):
@@ -292,7 +292,11 @@ def watch(
             try:
                 state = adapter.get_state()
             except Exception:  # noqa: BLE001
+                state = None
+            if state is None or status_is_unreachable(getattr(state, "state", None)):
+                # A printer out of reach says nothing about its print.
                 logger.debug("ending watch: %s unreachable, retry in %.0fs", printer_name, backoff)
+                not_printing_since = None
                 sleep(backoff)
                 backoff = min(backoff * 2, UNREACHABLE_BACKOFF_S[1])
                 continue

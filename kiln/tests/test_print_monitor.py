@@ -601,7 +601,7 @@ class TestFirstLayerMonitor:
         assert result.success is True
 
     def test_monitor_printer_offline_during_checks(self) -> None:
-        """Printer goes OFFLINE during snapshot collection."""
+        """A printer out of reach at every look was never seen, and its print is not called over."""
         adapter = _make_mock_adapter()
         adapter.get_state.return_value = PrinterState(
             connected=False, state=PrinterStatus.OFFLINE
@@ -614,7 +614,8 @@ class TestFirstLayerMonitor:
         monitor = FirstLayerMonitor(adapter, "test", policy=policy)
         with mock.patch.object(monitor, "_wait_printing", return_value=True):
             result = monitor.monitor()
-        assert result.outcome == "print_ended"
+        assert result.success is False and result.outcome == "error"
+        assert "may still be running" in result.message
 
 
 # ---------------------------------------------------------------------------

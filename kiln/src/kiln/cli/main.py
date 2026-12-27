@@ -21,12 +21,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import deque
+from collections.abc import Iterator
 from datetime import datetime as _dt
 from datetime import timezone as _tz
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import click
 
@@ -50,6 +52,7 @@ from kiln.printer_setup import CLI_REMEDY
 from kiln.printers.base import PrinterError
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.proc_alive import pid_alive
+from kiln.quoted_text import fence, for_a_person
 from kiln.served_answer import read_refusal
 
 # Exception types for typed catch handlers (prefer specific over blanket Exception)
@@ -79,6 +82,7 @@ from kiln.cli.config import (
     printer_is_set_up,
     remove_printer,
     save_printer,
+    saved_printer_config,
     set_active_printer,
     validate_printer_config,
 )
@@ -497,6 +501,7 @@ def _cli_placed_slice(
     plan: dict[str, Any],
     placement: str | None,
     json_mode: bool,
+    starts_nothing: bool,
     slicer: Any | None = None,
     **slice_kwargs: Any,
 ) -> tuple[Any, dict[str, Any]]:
@@ -508,6 +513,10 @@ def _cli_placed_slice(
     Returns ``(result, placement_info)``.  No configured printer means no
     plate record, and the slice proceeds as it always did.  *slicer* lets
     the multi-color path slice its copies through the same gate.
+
+    Each command states *starts_nothing*: true when it makes a file and
+    stops, so a part on the plate record is said on the result and not
+    refused on; false when the command can go on to send or start the file.
     """
     from kiln.plugins.slicer_tools import _placed_slice
 
@@ -523,6 +532,7 @@ def _cli_placed_slice(
         profile_path=plan.get("profile_path"),
         adapter=adapter,
         slicer=slicer,
+        starts_nothing=starts_nothing,
         **slice_kwargs,
     )
     if err is not None:
@@ -971,14 +981,14 @@ def _door_adapter(cfg: dict[str, Any], name: str | None):
     return adapter
 
 
-def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
+def _reach_saved_printers(wanted: dict[str, str | None]) -> dict[str, str]:
     """Register saved printers in the registry a stop reaches printers
     through, the way the server registers them.  *wanted* maps each name to
     register to the saved printer it is (``None``: the active one).  A name
-    already registered is left as it is; a printer that cannot be built from
-    its saved settings is left out, and the stop says it was not reached.
-    Each machine is opened once: two names for one printer (the active one
-    and ``default``) share one connection."""
+    already registered is left as it is; one that is not saved, or cannot be
+    opened from its saved settings, is left out and comes back with why, in
+    a sentence.  Each machine is opened once: two names for one printer (the
+    active one and ``default``) share one connection."""
     from kiln.registry import (
         MACHINE_KEY_ATTR,
         get_printer_registry,
@@ -987,12 +997,28 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
     )
 
     registry = get_printer_registry()
+    left_out: dict[str, str] = {}
     for name, saved in wanted.items():
         if not name or name in registry:
             continue
         try:
-            cfg = load_printer_config(saved)
-            if not validate_printer_config(cfg)[0]:
+            try:
+                cfg = load_printer_config(saved)
+            except ValueError:
+                from kiln.cli.config import get_config_path, settings_unreadable
+
+                names = _list_configured_printer_names()
+                left_out[name] = (
+                    f"No printer called {name!r} is saved on this computer. Saved printers: {', '.join(names)}."
+                    if names else
+                    f"Kiln can't read the file your printers are saved in, {get_config_path()}. Fix it in a text editor, "
+                    "or save the printer again with `kiln setup`."
+                    if settings_unreadable() else "Kiln found no saved printer on this computer."
+                )
+                continue
+            usable, lacking = validate_printer_config(cfg)
+            if not usable:
+                left_out[name] = f"{name} can't be opened with its saved settings: {lacking}"
                 continue
             ptype = _normalize_printer_type(str(cfg.get("type") or "octoprint"))
             address = str(cfg.get("port") or cfg.get("host") or "") if ptype == "usb" else str(cfg.get("host") or "")
@@ -1005,8 +1031,10 @@ def _reach_saved_printers(wanted: dict[str, str | None]) -> None:
                 adapter = _door_adapter(cfg, name)
                 mark_machine_key(adapter, key)
             registry.register(name, adapter)
-        except Exception:  # noqa: BLE001 -- the stop reports the printer it could not reach
+        except Exception as exc:  # noqa: BLE001 -- the stop reports the printer it could not reach
+            left_out[name] = f"{name} can't be opened with its saved settings: {_plain_words.said(exc)}"
             logger.debug("saved printer %r not put in reach of the stop", name, exc_info=True)
+    return left_out
 
 
 def _drop_print_records() -> None:
@@ -2155,6 +2183,12 @@ _TERMS_GATE_EXEMPT = frozenset({
     "auth",         # save printer credentials (config, setup-family)
     "self-update",  # maintenance — don't gate updating Kiln
     "sharing",      # a privacy choice that sends nothing; never gate saying no
+    # Stopping or pausing a printer: never held back for anything a person has
+    # yet to read, and never made to wait on the account's answer.
+    "emergency-stop",
+    "emergency-trip",
+    "cancel",
+    "pause",
     # setup / diagnostics — config-wiring + read-only checks that do NO
     # substantive print/design work.  Gating these only bricks a fresh install
     # before the user can wire Kiln up; consent still happens at first real tool
@@ -2576,23 +2610,12 @@ def _team_printer_refusal(answer: dict[str, Any]) -> None:
 def _saved_printer(ctx: click.Context, printer: str | None) -> tuple[Any, str | None]:
     """The saved printer *printer* (or ``--printer``, or the active one)
     names, as an adapter, with the name it is saved under here."""
-    from kiln.cli.config import _read_config_file, get_config_path
-    from kiln.registry import resolve_saved_printer_mention
-
     aimed = printer or ((ctx.obj or {}).get("printer") if ctx else None)
     try:
         cfg = load_printer_config(aimed)
     except ValueError as exc:
         raise click.ClickException(_plain_words.sentence(exc)) from exc
-    name = None
-    if not os.environ.get("KILN_PRINTER_HOST"):
-        raw = _read_config_file(get_config_path()) or {}
-        saved = raw.get("printers") if isinstance(raw.get("printers"), dict) else {}
-        if aimed:
-            name = aimed if aimed in saved else (resolve_saved_printer_mention(aimed, saved) or aimed)
-        else:
-            name = raw.get("active_printer") or (next(iter(saved)) if len(saved) == 1 else None)
-    return _make_adapter(cfg), name
+    return _make_adapter(cfg), cfg.get("name")
 
 
 @sharing_team_printers.command(name="list")
@@ -2777,21 +2800,42 @@ def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool
 # ---------------------------------------------------------------------------
 
 
+def _kept_where_not_stated(
+    name: str, host: str | None, printer_type: str | None, serial: str | None
+) -> tuple[str, str, str | None]:
+    """The address, type and serial ``kiln auth`` saves: what was stated, else
+    what the printer already saved under *name* has, so a new code or key is
+    all a person has to give.  A serial goes with its address: with another
+    address stated, it has to be stated too."""
+    try:
+        kept = saved_printer_config(name) if saved_name(name) else {}
+    except Exception:  # noqa: BLE001 -- nothing readable is saved, so everything has to be stated
+        kept = {}
+    if printer_type in (None, kept.get("type")):
+        serial = serial or (str(kept.get("serial") or "") or None if host in (None, kept.get("host")) else None)
+        host, printer_type = host or kept.get("host"), printer_type or kept.get("type")
+    missing = [flag for flag, value in (("--host", host), ("--type", printer_type)) if not value]
+    if missing:
+        raise click.UsageError(f"Missing {' and '.join(missing)}: a printer that is not saved yet needs both.")
+    return str(host), str(printer_type), serial
+
+
 @cli.command()
 @click.option("--name", "-n", required=True, help="Name for this printer (e.g. 'voron').")
 @click.option(
     "--host",
     "-h",
-    required=True,
+    default=None,
     help="Printer URL or IP (e.g. http://octopi.local), or the serial port "
-    "path for a USB printer (e.g. /dev/ttyUSB0, COM3).",
+    "path for a USB printer (e.g. /dev/ttyUSB0, COM3).  A printer already "
+    "saved under --name keeps its own.",
 )
 @click.option(
     "--type",
     "printer_type",
-    required=True,
+    default=None,
     type=_PrinterTypeChoice(list(PRINTER_TYPES)),
-    help="Printer backend type.",
+    help="Printer backend type.  A printer already saved under --name keeps its own.",
 )
 @click.option(
     "--api-key",
@@ -2835,8 +2879,8 @@ def discover(timeout: float, subnet: str | None, methods: tuple, json_mode: bool
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def auth(
     name: str,
-    host: str,
-    printer_type: str,
+    host: str | None,
+    printer_type: str | None,
     api_key: str | None,
     access_code: str | None,
     serial: str | None,
@@ -2851,6 +2895,7 @@ def auth(
     """Save printer credentials to the config file."""
     # Outside the try: the handler below reports every exception as a failed
     # save, and nothing has been written yet.
+    host, printer_type, serial = _kept_where_not_stated(name, host, printer_type, serial)
     if baudrate is not None and printer_type != "usb":
         raise click.UsageError(
             "--baudrate applies to --type usb only; "
@@ -2868,6 +2913,11 @@ def auth(
         raise click.UsageError(f"{needs_sentence(printer_type, gaps)} Pass it with {flags}.")
     # A new name holding the printer's address or serial goes wherever the
     # name goes; it is held before anything is saved, with a clean one offered.
+    from kiln.printer_names import reserved_name_said
+
+    reserved = None if saved_name(name) else reserved_name_said(name)
+    if reserved:
+        raise click.UsageError(f"{reserved} Nothing was saved.")
     advice = None if keep_name or saved_name(name) else name_advice(
         name,
         printer_model=printer_model,
@@ -2974,16 +3024,28 @@ def auth(
             except Exception as exc:
                 logger.debug("Creality diagnostics after auth failed: %s", exc)
 
+        # What the printer answered to the credential just saved, and the
+        # machine's other names (kiln.saved_login, the one helper every door
+        # that saves a printer calls).
+        from kiln import saved_login
+        from kiln.printer_reach import REFUSED_ACCESS
+
+        after = saved_login.after_save(saved, open_printer=_make_adapter, terminal=True)
+        login = after.login if after is not None else None
+        let_in = login is None or login.answer == saved_login.ACCEPTED
+
         # Does the camera answer?  Asked once, without a frame, only when the
-        # address answered the save's own probe and the backend's diagnostics
-        # (where it has them) did not just fail: a printer that is not
-        # answering is not asked about its camera.
+        # printer let Kiln in and the backend's diagnostics (where it has
+        # them) did not just fail: a printer that is not answering, or that
+        # turned Kiln down, is not asked about its camera.
         camera_line = ""
         camera_handshake = None
         diagnostics_failed = any(
             d is not None and not d.get("ok", False) for d in (prusa_diagnostics, creality_diagnostics)
         )
-        if saved.answered is not False and not diagnostics_failed:
+        if saved.answered is not False and not diagnostics_failed and (
+            let_in or camera_snapshot_url or camera_stream_url
+        ):
             try:
                 from kiln.camera_check import (
                     camera_setup_line,
@@ -3044,60 +3106,50 @@ def auth(
         # What adding this printer offers (kiln.printer_added).  This command takes
         # no answers, so the status question is left for a door that does.
         learn_lines: list[str] = []
-        if printer_type != "usb" and not _diagnostics_failed(prusa_diagnostics, creality_diagnostics):
-            learn_lines = _auth_added_offer(name, data)
+        if login is not None and let_in and not _diagnostics_failed(prusa_diagnostics, creality_diagnostics):
+            learn_lines = _auth_added_offer(name, data, state=login.state)
+        notes = after.lines if after is not None else []
+        if after is not None:
+            data.update(after.fields())
 
-        if printer_type == "prusalink" and prusa_diagnostics is not None and not prusa_diagnostics.get("ok", False):
-            checks = prusa_diagnostics.get("checks", [])
-            failed_checks = [
-                c.get("name", "unknown")
-                for c in checks
-                if isinstance(c, dict) and not c.get("ok", False) and not c.get("warn", False)
-            ]
-            failed_summary = ", ".join(failed_checks) if failed_checks else "connectivity checks"
-            message = (
+        # Saved, and not usable yet: the code and the words this ends with.
+        failure: tuple[str, str] | None = None
+        if prusa_diagnostics is not None and not prusa_diagnostics.get("ok", False):
+            failure = (
+                "PRUSA_DIAGNOSTICS_FAILED",
                 "Saved printer credentials, but Prusa connectivity diagnostics failed "
-                f"({failed_summary}). Run 'kiln doctor-prusa --json' for details."
+                f"({_failed_checks(prusa_diagnostics, 'connectivity checks')}). "
+                "Run 'kiln doctor-prusa --json' for details.",
             )
-            if json_mode:
-                click.echo(
-                    format_response(
-                        "error",
-                        data=data,
-                        error={"code": "PRUSA_DIAGNOSTICS_FAILED", "message": message},
-                        json_mode=True,
-                    )
-                )
-            else:
-                click.echo(format_error(message, code="PRUSA_DIAGNOSTICS_FAILED", json_mode=False))
-            sys.exit(1)
-
-        if printer_type == "creality" and creality_diagnostics is not None and not creality_diagnostics.get("ok", False):
-            checks = creality_diagnostics.get("checks", [])
-            failed_checks = [
-                c.get("name", "unknown")
-                for c in checks
-                if isinstance(c, dict) and not c.get("ok", False) and not c.get("warn", False)
-            ]
-            failed_summary = ", ".join(failed_checks) if failed_checks else "Moonraker probe"
-            message = (
+        elif creality_diagnostics is not None and not creality_diagnostics.get("ok", False):
+            failure = (
+                "CREALITY_MOONRAKER_NOT_REACHABLE",
                 "Saved printer credentials, but Creality Moonraker diagnostics failed "
-                f"({failed_summary}). Run 'kiln doctor-creality --json' for details."
+                f"({_failed_checks(creality_diagnostics, 'Moonraker probe')}). "
+                "Run 'kiln doctor-creality --json' for details.",
             )
+        if login is not None and login.answer == saved_login.REFUSED:
+            # Why comes first, whatever else is said.
+            why = notes.pop(0)
+            failure = (failure[0], f"{why} {failure[1]}") if failure else (REFUSED_ACCESS, why)
+        if failure:
+            code, message = failure
             if json_mode:
                 click.echo(
-                    format_response(
-                        "error",
-                        data=data,
-                        error={"code": "CREALITY_MOONRAKER_NOT_REACHABLE", "message": message},
-                        json_mode=True,
-                    )
+                    format_response("error", data=data, error={"code": code, "message": message}, json_mode=True)
                 )
             else:
-                click.echo(format_error(message, code="CREALITY_MOONRAKER_NOT_REACHABLE", json_mode=False))
+                click.echo(format_error(message, code=code, json_mode=False))
+                for line in (*notes, camera_line):
+                    if line:
+                        click.echo(line)
             sys.exit(1)
 
-        click.echo(format_response("success", data=data, json_mode=json_mode))
+        shown = data if json_mode else {k: v for k, v in data.items() if k not in saved_login.FIELDS}
+        click.echo(format_response("success", data=shown, json_mode=json_mode))
+        if not json_mode:
+            for line in notes:
+                click.echo(line)
         if not json_mode and camera_line:
             click.echo(camera_line)
         if not json_mode:
@@ -3166,10 +3218,11 @@ def auth(
 @click.pass_context
 def status(ctx: click.Context, json_mode: bool) -> None:
     """Get printer state, temperatures, and job progress."""
+    from kiln.printers.base import read_status
+
     try:
         adapter = _get_adapter_from_ctx(ctx)
-        state = adapter.get_state()
-        job = adapter.get_job()
+        state, job = read_status(adapter)
 
         # A cool-down a stopped Kiln process left running is reported here,
         # the same as from printer_status, and never finished: a read sends
@@ -3358,7 +3411,8 @@ def report(
             camera_addon_block: dict[str, Any] | None = None
             if not no_snapshot:
                 try:
-                    image_data = adapter.get_snapshot()
+                    with _camera_seen_through():
+                        image_data = adapter.get_snapshot()
                     if image_data is not None:
                         import uuid as _uuid
 
@@ -3374,8 +3428,8 @@ def report(
                 except Exception as snap_exc:
                     camera_addon_block = _camera_addon_block(snap_exc)
                     if camera_addon_block is not None:
-                        snapshot_line = (
-                            f"{_plain_words.said(snap_exc)} {_CAMERA_ADDON_COMMAND.format(command=camera_addon_block['command'])}"
+                        snapshot_line = " ".join(
+                            [_plain_words.said(snap_exc), *_camera_addon_steps(camera_addon_block)]
                         )
                     else:
                         snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
@@ -3607,7 +3661,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
     # The filament-change temperatures the live-printer filament doors read,
     # so the two never disagree.
     from kiln.gcode import filament_change_material
-    from kiln.printers.base import PrinterStatus
+    from kiln.printers.base import PrinterStatus, unread_note
 
     try:
         adapter = _get_adapter_from_ctx(ctx)
@@ -3629,6 +3683,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
 
         # Idle
         is_idle = state.state == PrinterStatus.IDLE
+        unread = unread_note(state)
         checks.append(
             {
                 "name": "printer_idle",
@@ -3637,7 +3692,7 @@ def preflight(ctx: click.Context, file_path: str | None, material: str | None, j
             }
         )
         if not is_idle:
-            errors.append(f"Printer is not idle (state: {state.state.value})")
+            errors.append(unread or f"Printer is not idle (state: {state.state.value})")
 
         # No error
         no_error = state.state != PrinterStatus.ERROR
@@ -4493,24 +4548,103 @@ def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed:
 # ---------------------------------------------------------------------------
 
 
+#: How long a stop typed at a terminal runs before the person is told to go
+#: to the machine.  The stop goes on being sent, and its answer still comes.
+_STOP_HEADS_UP_S = 5.0
+
+
+@contextlib.contextmanager
+def _heads_up_when_slow(printer: str | None = None) -> Iterator[None]:
+    """While a stop is out, say once on stderr that the printer has not
+    answered it, when it has not within :data:`_STOP_HEADS_UP_S`."""
+    who = printer if printer and printer != "default" else "the printer"
+
+    def _say() -> None:
+        with contextlib.suppress(Exception):
+            click.echo(
+                f"No answer from {who} yet. If it is still moving or heating, switch it off at its power switch "
+                "now. Kiln is still trying to stop it.",
+                err=True,
+            )
+
+    waiting = threading.Timer(_STOP_HEADS_UP_S, _say)
+    waiting.daemon = True
+    waiting.start()
+    try:
+        yield
+    finally:
+        waiting.cancel()
+
+
+def _refuse_a_stop(why: str, code: str, json_mode: bool) -> NoReturn:
+    """Say why no stop went out, that none did, and what to do at the machine; exit 1."""
+    from kiln.emergency import no_stop_sent
+
+    click.echo(format_error(no_stop_sent(why), code=code, json_mode=json_mode))
+    sys.exit(1)
+
+
+def _say_a_stop_failed(exc: Exception, sending: bool, json_mode: bool) -> NoReturn:
+    """A stop that ended in *exc*, in words, with what to do at the machine;
+    exit 1.  *sending* is whether it had begun to go out."""
+    why = f"Kiln couldn't carry out the emergency stop: {_plain_words.said(exc)}"
+    if not sending:
+        _refuse_a_stop(why, "EMERGENCY_STOP_FAILED", json_mode)
+    message = f"{why.rstrip('.')}. If a printer is still moving or heating, switch it off at its power switch."
+    click.echo(format_error(message, code="EMERGENCY_STOP_FAILED", json_mode=json_mode))
+    sys.exit(1)
+
+
+def _saved_for_a_stop(printer_name: str | None) -> str | None:
+    """The saved printer a stop's *printer_name* is about, the way
+    :func:`_reach_saved_printers` takes it: ``None``, the active one, when it
+    names none or is ``default``, the name the tools give the active one."""
+    from kiln.registry import ACTIVE_ALIAS
+
+    named = (printer_name or "").strip()
+    return None if named.lower() == ACTIVE_ALIAS and named not in _list_configured_printer_names() else named or None
+
+
+def _refuse_a_blank_name(printer_name: str | None, json_mode: bool) -> None:
+    """A stop given an empty printer name is refused: it names nobody, and
+    stopping the active printer instead would leave the one meant running."""
+    if printer_name is not None and not printer_name.strip():
+        _refuse_a_stop(
+            "The printer name given is empty, so Kiln can't tell which printer to stop.", "INVALID_ARGS", json_mode,
+        )
+
+
 def _say_the_stop(
     data: dict[str, Any], missed: list[str], json_mode: bool, *, held: set[str] | None = None,
+    left_out: dict[str, str] | None = None,
 ) -> None:
     """Say how an emergency stop went: success only when every printer it
     was aimed at confirmed it, the records either way.  A stop that did not
     reach a printer exits 1 and tells the person to stop it at the machine.
     Only a printer in *held* (its stop latched) is said to be held; a stop
     Kiln declined sent nothing, holds nothing, and is said in its record's
-    own words."""
+    own words.  One that never went out is said with why: from *left_out*
+    (:func:`_reach_saved_printers`), else its record's own words."""
     if not missed:
         click.echo(format_response("success", data=data, json_mode=json_mode))
         return
+    from kiln.emergency import NO_STOP_SENT, no_stop_sent
     from kiln.registry import printer_names
 
     def _name(printer: str) -> str:
         return next((n for n in printer_names(printer) if n != "default"), "the printer")
 
-    held_names = [m for m in missed if held is None or m in held]
+    records = data.get("results") or ([data["emergency_stop"]] if data.get("emergency_stop") else [])
+
+    def _never_sent(printer: str) -> str | None:
+        """What to say of a stop that did not go out at all, else ``None``."""
+        said = next((str(r.get("error") or "") for r in records if r.get("printer_id") == printer), None)
+        if said is not None and NO_STOP_SENT not in said:
+            return None
+        why = (left_out or {}).get(printer) or said
+        return no_stop_sent(why) if why else None
+
+    held_names = [m for m in missed if (held is None or m in held) and _never_sent(m) is None]
     sentences: list[str] = []
     if held_names:
         names = ", ".join(_name(m) for m in held_names)
@@ -4518,16 +4652,19 @@ def _say_the_stop(
             f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
             f"{'it' if len(held_names) == 1 else 'them'} until the stop is cleared."
         )
-    records = data.get("results") or ([data["emergency_stop"]] if data.get("emergency_stop") else [])
     for missed_name in missed:
         if missed_name in held_names:
+            continue
+        if never := _never_sent(missed_name):
+            sentences.append(never)
             continue
         said = next(
             (str(r.get("error") or "") for r in records if r.get("printer_id") == missed_name and r.get("error")),
             "",
         )
         sentences.append(said or f"Kiln did not stop {_name(missed_name)}.")
-    sentences.append("If a printer is still moving or heating, switch it off at its power switch.")
+    if not any(NO_STOP_SENT in sentence for sentence in sentences):
+        sentences.append("If a printer is still moving or heating, switch it off at its power switch.")
     error = {"code": "EMERGENCY_STOP_NOT_CONFIRMED", "message": " ".join(sentences)}
     click.echo(format_response("error", data=data, error=error, json_mode=json_mode))
     sys.exit(1)
@@ -4556,30 +4693,19 @@ def emergency_stop_cmd(
 ) -> None:
     """Trigger emergency stop for one printer or all printers."""
     if all_printers and printer_name:
-        click.echo(
-            format_error(
-                "Use either --printer or --all, not both.",
-                code="INVALID_ARGS",
-                json_mode=json_mode,
-            )
-        )
-        sys.exit(1)
+        _refuse_a_stop("Use either --printer or --all, not both.", "INVALID_ARGS", json_mode)
+    if not all_printers:
+        _refuse_a_blank_name((ctx.obj or {}).get("printer") if printer_name is None else printer_name, json_mode)
 
+    sending = False
     try:
-        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator
+        from kiln.emergency import NO_PRINTER_STOPPED, EmergencyReason, get_emergency_coordinator, no_stop_sent
 
         try:
             reason_enum = EmergencyReason(str(reason or "user_request").strip().lower())
         except ValueError:
             valid = ", ".join(r.value for r in EmergencyReason)
-            click.echo(
-                format_error(
-                    f"Invalid reason {reason!r}. Valid reasons: {valid}.",
-                    code="INVALID_ARGS",
-                    json_mode=json_mode,
-                )
-            )
-            sys.exit(1)
+            _refuse_a_stop(f"Invalid reason {reason!r}. Valid reasons: {valid}.", "INVALID_ARGS", json_mode)
 
         coord = get_emergency_coordinator()
         if all_printers:
@@ -4588,12 +4714,22 @@ def emergency_stop_cmd(
             saved: dict[str, str | None] = {name: name for name in _list_configured_printer_names()}
             if configured_printer_name(None):
                 saved["default"] = None
-            _reach_saved_printers(saved)
-            records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
-            payload = {
+            with _heads_up_when_slow():
+                left_out = _reach_saved_printers(saved)
+                sending = True
+                records = coord.emergency_stop_all(reason=reason_enum, source=source, note=note)
+            payload: dict[str, Any] = {
                 "count": len(records),
                 "results": [r.to_dict() for r in records],
             }
+            # A saved printer that could not be opened got no stop, so a stop
+            # of every printer did not stop it.
+            answered = {r.printer_id for r in records}
+            never_sent = [n for n in left_out if n not in answered and (n != "default" or len(left_out) == 1)]
+            if never_sent:
+                payload["not_reached"] = [
+                    {"printer_name": n, "error": no_stop_sent(left_out[n])} for n in never_sent
+                ]
             if not records:
                 click.echo(
                     format_response(
@@ -4604,29 +4740,29 @@ def emergency_stop_cmd(
                     )
                 )
                 sys.exit(1)
-            missed = [r.printer_id for r in records if not r.success]
-            _say_the_stop(payload, missed, json_mode, held={m for m in missed if coord.is_stopped(m)})
+            missed = [r.printer_id for r in records if not r.success] + never_sent
+            _say_the_stop(
+                payload, missed, json_mode, held={m for m in missed if coord.is_stopped(m)}, left_out=left_out,
+            )
             return
 
         target = _resolve_emergency_printer_name(ctx, printer_name)
-        _reach_saved_printers({target: (printer_name or "").strip() or (ctx.obj or {}).get("printer") or None})
-        record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
+        with _heads_up_when_slow(target):
+            left_out = _reach_saved_printers(
+                {target: _saved_for_a_stop(printer_name or (ctx.obj or {}).get("printer"))}
+            )
+            sending = True
+            record = coord.emergency_stop(target, reason=reason_enum, source=source, note=note)
         missed = [] if record.success else [record.printer_id]
         _say_the_stop(
             {"printer": target, "emergency_stop": record.to_dict()},
             missed,
             json_mode,
             held={m for m in missed if coord.is_stopped(m)},
+            left_out=left_out,
         )
     except Exception as exc:
-        click.echo(
-            format_error(
-                f"Failed to execute emergency stop: {_plain_words.said(exc)}",
-                code="EMERGENCY_STOP_FAILED",
-                json_mode=json_mode,
-            )
-        )
-        sys.exit(1)
+        _say_a_stop_failed(exc, sending, json_mode)
 
 
 @cli.command("emergency-status")
@@ -5337,10 +5473,19 @@ def machine_repair_cmd(machine_name: str, status: str | None, kind: str | None, 
     """
     from kiln.server import ensure_runtime_config
 
+    if not machine_name.strip():
+        click.echo(format_error(
+            "The printer name given is empty, so nothing was recorded. Name the printer the repair is about.",
+            code="INVALID_ARGS", json_mode=json_mode))
+        sys.exit(1)
     ensure_runtime_config()
     try:
+        from kiln.cli.config import configured_printer_name
         from kiln.machine_repairs import RepairRefused, answer_identity, mark
 
+        # A terminal starts with no printer in reach; the saved one named here is put there first.
+        machine_name = configured_printer_name(machine_name) or machine_name
+        _reach_saved_printers({machine_name: machine_name})
         try:
             if same_as or different_from:
                 if (same_as and different_from) or status:
@@ -5394,31 +5539,44 @@ def emergency_trip_cmd(
     note: str | None,
     json_mode: bool,
 ) -> None:
-    """Report a hardware emergency input (e.g. a physical button) as tripped."""
+    """Report a hardware emergency input (e.g. a physical button) as tripped.
+
+    Stops the printer.  Exits 1, and says to stop it at the machine, when the
+    printer did not confirm it.
+    """
+    _refuse_a_blank_name(printer_name, json_mode)
+    sending = False
     try:
+        from kiln.cli.config import configured_printer_name
+        from kiln.emergency import get_emergency_coordinator
         from kiln.server import emergency_trip_input as _trip
 
-        result = _trip(
-            printer_name=printer_name,
-            input_name=input_name,
-            token=token,
-            note=note,
-        )
-        if not result.get("success", False):
-            click.echo(
-                format_error(
-                    result.get("error", "Failed to record emergency trip."),
-                    code=result.get("code"),
-                    json_mode=json_mode,
-                )
+        printer_name = configured_printer_name(printer_name) or printer_name
+        with _heads_up_when_slow(printer_name):
+            left_out = _reach_saved_printers({printer_name: _saved_for_a_stop(printer_name)})
+            sending = True
+            result = _trip(
+                printer_name=printer_name,
+                input_name=input_name,
+                token=token,
+                note=note,
             )
+        if (record := result.get("emergency_stop")) is None:  # refused, with no stop sent
+            refused = result.get("error") or {}
+            if not isinstance(refused, dict):
+                refused = {"message": str(refused)}
+            click.echo(format_error(
+                refused.get("message") or "Kiln couldn't carry out the emergency stop.",
+                code=refused.get("code") or result.get("code"), json_mode=json_mode,
+            ))
             sys.exit(1)
-        click.echo(format_response("success", data=result, json_mode=json_mode))
+        missed = [] if record.get("success") else [record.get("printer_id") or printer_name]
+        held = {m for m in missed if get_emergency_coordinator().is_stopped(m)}
+        _say_the_stop(result, missed, json_mode, held=held, left_out=left_out)
     except click.ClickException:
         raise
     except Exception as exc:
-        click.echo(format_error(f"Failed to record emergency trip: {_plain_words.said(exc)}", json_mode=json_mode))
-        sys.exit(1)
+        _say_a_stop_failed(exc, sending, json_mode)
 
 
 # ---------------------------------------------------------------------------
@@ -5514,6 +5672,11 @@ def printers(json_mode: bool) -> None:
     """List configured printers."""
     result = _list_printers()
     click.echo(format_printers(result, json_mode=json_mode))
+    if not json_mode:
+        from kiln.saved_as_default import listing
+
+        for note in listing("terminal")["notes"]:
+            click.echo(note)
 
 
 @cli.command()
@@ -5762,8 +5925,9 @@ def _echo_ironing_notes(result: Any) -> None:
     default=None,
     help=(
         "Where the part goes when the plate still holds the last print: '[x, y]' in mm, "
-        "a region such as front-left or center, or 'keep'. Omitted, an occupied plate refuses "
-        "and lists the spots that would work."
+        "a region such as front-left or center, or 'keep'. Omitted, the part is sliced for an "
+        "empty bed and the result says what Kiln's record of the plate holds; with --print-after, "
+        "an occupied plate refuses and lists the spots that would work."
     ),
 )
 @click.option(
@@ -5986,6 +6150,7 @@ def slice(
 
             result, placement_info = _cli_placed_slice(
                 ctx, input_file, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 slicer=lambda path, **kw: slice_multicolor_copies(path, copies, spacing_mm=spacing, **kw),
                 **owner_asks(soft_nozzle_confirmed),
                 slicer_path=slicer,
@@ -6027,6 +6192,7 @@ def slice(
             fill_kwargs: dict[str, Any] = {"copies": copies, "spacing_mm": spacing} if fill else {}
             result, placement_info = _cli_placed_slice(
                 ctx, actual_input, plan=plan, placement=placement, json_mode=json_mode,
+                starts_nothing=not print_after,
                 **fill_kwargs,
                 **owner_asks(
                     soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment, speed_by_height=speed_by_height,
@@ -6074,6 +6240,9 @@ def slice(
                 click.echo(_json.dumps({"status": "success", "data": payload}, indent=2))
             else:
                 click.echo(result.message)
+                plate_note = getattr(result, "plate_note", None)
+                if plate_note and plate_note not in (result.message or ""):
+                    click.echo(f"Plate: {plate_note}")
                 click.echo(f"Output: {result.output_path}")
                 click.echo(f"Material: {plan['material']}")
                 if placement_info.get("approval_note"):
@@ -6159,9 +6328,9 @@ def slice(
                 if not json_mode:
                     click.echo(f"Bambu 3MF: {upload_path}")
             except Exception as exc:
-                if getattr(exc, "code", None) in ("MULTI_NOZZLE_NOT_PACKAGED", "FILAMENT_NOT_FOR_PLATE"):
-                    # Sliced for more than one nozzle, or for a plate the
-                    # filament's maker rules out: no raw form of it starts.
+                from kiln.printers.upload_prep import never_sent_raw
+
+                if never_sent_raw(exc):
                     click.echo(format_error(str(exc), code=exc.code, json_mode=json_mode))
                     sys.exit(1)
                 if wrap_kwargs.get("quiet_start") is not None or wrap_kwargs.get("lift_floor_mm") is not None:
@@ -6402,6 +6571,18 @@ def _fetch_external_snapshot(source: str) -> bytes | None:
 _CAMERA_ADDON_COMMAND = "Add it with: {command}"
 
 
+def _camera_addon_steps(block: dict[str, Any]) -> list[str]:
+    """The line that adds the camera add-on, when *block* waits on the person to add it; its sentence says any other step."""
+    return [_CAMERA_ADDON_COMMAND.format(command=block["command"])] if block["status"] == "needed" else []
+
+
+def _camera_seen_through() -> Any:
+    """For a command that shows a picture: a camera Kiln is getting ready is waited for, and said, before the command ends."""
+    from kiln import camera_addon
+
+    return camera_addon.seen_through(lambda line: click.echo(line, err=True))
+
+
 def _camera_addon_block(exc: BaseException) -> dict[str, Any] | None:
     """The camera add-on block when *exc* is a camera refusal waiting on it, else ``None``."""
     from kiln import camera_addon
@@ -6418,17 +6599,15 @@ def _camera_addon_refusal(exc: BaseException, *, json_mode: bool) -> str | None:
     if block is None:
         return None
     if json_mode:
-        from kiln.camera_addon import REFUSAL_CODE, RESULT_KEY
+        from kiln.camera_addon import RESULT_KEY
 
         return format_response(
             "error",
             data={RESULT_KEY: block},
-            error={"code": REFUSAL_CODE, "message": str(exc)},
+            error={"code": getattr(exc, "code", None), "message": str(exc)},
             json_mode=True,
         )
-    return "\n".join(
-        [click.style(str(exc), fg="yellow"), _CAMERA_ADDON_COMMAND.format(command=block["command"])]
-    )
+    return "\n".join([click.style(str(exc), fg="yellow"), *_camera_addon_steps(block)])
 
 
 @cli.command()
@@ -6463,7 +6642,8 @@ def snapshot(ctx: click.Context, output: str | None, source: str | None, json_mo
             )
         else:
             adapter = _get_adapter_from_ctx(ctx)
-            image_data = adapter.get_snapshot()
+            with _camera_seen_through():
+                image_data = adapter.get_snapshot()
 
         if image_data is None:
             click.echo(
@@ -6547,25 +6727,72 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
     Polls printer status at the given interval.  Exits with code 0 when the
     printer says the print finished (or nothing was printing), 1 on
     failure/cancellation/error, 3 when the print has stopped at a planned
-    hardware stop and waits for a person, and 4 when the printer went idle
-    without saying how the print ended.
+    hardware stop and waits for a person, and 4 when Kiln can't tell how the
+    print ended: the printer went idle without saying, or stopped answering.
+    A printer that stops answering is waited for: its print may still be going.
     A print carrying a hardware plan also says when a stop is close.
     """
     import time as _time
 
     from kiln.hardware_stops import observe as _observe_hardware
     from kiln.print_figures import REPLY_KEY, duration, report_of
-    from kiln.printers.base import PrinterStatus
+    from kiln.printers.base import (
+        NO_WORD_STATES,
+        NothingBehind,
+        PrinterStatus,
+        silence_in_words,
+        status_is_unreachable,
+        why_it_stopped,
+    )
+    from kiln.printers.job_identity import SeenAs
+    from kiln.printers.progress_motion import stall_threshold_seconds
 
     try:
         adapter = _get_adapter_from_ctx(ctx)
         start = _time.time()
         saw_a_print = False
+        heard_at: float | None = None
+        gone, waiting_for = NothingBehind(), SeenAs()
 
         while True:
-            state = adapter.get_state()
-            job = adapter.get_job()
-            if state.confirmed_state != PrinterStatus.IDLE:
+            state = job = None
+            try:
+                state = adapter.get_state()
+                if not status_is_unreachable(state.effective_state):
+                    job = adapter.get_job()
+            except PrinterError:
+                if heard_at is None:
+                    raise
+            if job is None:
+                if heard_at is None:
+                    from kiln.cli.config import configured_printer_name
+
+                    name = configured_printer_name(ctx.obj.get("printer")) or "The printer"
+                    raise _printer_did_not_answer(adapter, state, "wait for the print", name)
+                silent_for = _time.time() - heard_at
+                out_of_time = max_timeout > 0 and _time.time() - start >= max_timeout
+                if gone.for_too_long(state) or silent_for >= stall_threshold_seconds() or out_of_time:
+                    message = gone.print_stopped if gone.since is not None else (
+                        f"Kiln hasn't been able to reach the printer for {silence_in_words(silent_for)}, so it doesn't "
+                        "know how the print is going. The print may still be running."
+                    )
+                    data = {"ended_as": "unknown", "message": message, "elapsed_seconds": round(_time.time() - start, 1)}
+                    click.echo(format_response("unknown", data=data, json_mode=json_mode))
+                    sys.exit(4)
+                _time.sleep(interval)
+                continue
+            unseen_for = 0.0 if heard_at is None else _time.time() - heard_at
+            if waiting_for.another_print(state, job, unseen_for=unseen_for):
+                now_on = fence(job.file_name) if job.file_name else "another print"
+                message = (
+                    f"The printer has {now_on} on it now, so the print Kiln was waiting for has ended. Kiln didn't "
+                    "see how it came out."
+                )
+                data = {"ended_as": "unknown", "message": message, "elapsed_seconds": round(_time.time() - start, 1)}
+                click.echo(format_response("unknown", data=data, json_mode=json_mode))
+                sys.exit(4)
+            heard_at, gone.since = _time.time(), None
+            if state.confirmed_state not in NO_WORD_STATES | {PrinterStatus.IDLE}:
                 saw_a_print = True
 
             hardware = _observe_hardware(adapter, state, job, announce="chat")
@@ -6632,15 +6859,10 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                 return
 
             # ``effective_state``: a fault takes the headline while the machine goes
-            # on doing what it was doing, and this asks what it is doing.  Reading
-            # the bare state here would
-            if state.effective_state in (
-                PrinterStatus.ERROR,
-                PrinterStatus.OFFLINE,
-                PrinterStatus.UNAUTHORIZED,
-                PrinterStatus.CONNECTION_LIMIT,
-            ):
+            # on doing what it was doing, and this asks what it is doing.
+            if state.effective_state is PrinterStatus.ERROR:
                 figures = report_of(adapter, state, job)
+                why = why_it_stopped(state)
                 data = {
                     "final_state": state.state.value,
                     "file_name": job.file_name,
@@ -6652,12 +6874,12 @@ def wait(ctx: click.Context, interval: float, max_timeout: float, json_mode: boo
                         format_response(
                             "error",
                             data=data,
-                            error={"code": "PRINT_FAILED", "message": f"Printer entered {state.state.value} state"},
+                            error={"code": "PRINT_FAILED", "message": why},
                             json_mode=True,
                         )
                     )
                 else:
-                    click.echo(f"Print ended with state: {state.state.value}")
+                    click.echo(for_a_person(f"The print failed. {why}"))
                     click.echo("\n".join(figures.lines))
                 sys.exit(1)
 
@@ -6790,15 +7012,12 @@ def _render_smart_monitoring_panel(health_monitor, printer_name: str) -> None:
             if ap_age_s >= 60
             else f"{ap_age_s:.0f}s ago"
         )
-        ap_status = "paused"
-        if ap.get("skipped"):
-            ap_status = f"skipped ({ap['skipped']})"
-        elif ap.get("error"):
-            ap_status = f"error ({ap['error']})"
+        from kiln.print_health_monitor import auto_pause_in_words
+
         body_lines.append((
             "yellow",
             f"Auto-pause: {ap_age} "
-            f"({ap.get('issue_type', 'issue')} -> {ap_status})",
+            f"({ap.get('issue_type', 'issue')} -> {auto_pause_in_words(ap)})",
         ))
 
     if rich_available:
@@ -6816,6 +7035,63 @@ def _render_smart_monitoring_panel(health_monitor, printer_name: str) -> None:
             click.echo(f"    {line}")
 
 
+#: How long ``kiln monitor`` waits for a print to start on a printer that isn't printing.
+_PRINT_START_WAIT_S = 300.0
+
+#: What ``kiln monitor`` says of each way a print ends, and its exit code: the same codes as ``kiln wait``.
+_PRINT_ENDED: dict[str, tuple[str, int]] = {
+    "completed": ("The printer says the print finished.", 0),
+    "failed": ("The printer says the print failed.", 1),
+    "cancelled": ("The printer says the print was canceled.", 1),
+    "unknown": (
+        "The printer is idle and didn't say how the print ended, so Kiln can't tell whether it finished.",
+        4,
+    ),
+}
+
+
+def _printer_did_not_answer(adapter: Any, state: Any, doing: str, printer_name: str) -> PrinterError:
+    """The refusal for a printer whose reading says Kiln can't talk to it: why, and the step that fixes it."""
+    from kiln import printer_reach
+    from kiln.printers.base import PrinterStatus, diagnose_read_failure
+    from kiln.server import _unreachable_evidence
+
+    reading = state.effective_state
+    cause, remedy = state.cause, state.remedy
+    if not (cause and remedy):
+        found = diagnose_read_failure(reading.value, **_unreachable_evidence(printer_name))
+        cause, remedy = cause or found.cause, remedy or found.remedy
+    code = printer_reach.REFUSED_ACCESS if reading is PrinterStatus.UNAUTHORIZED else printer_reach.DID_NOT_ANSWER
+    said = printer_reach.reply(
+        PrinterError(reading.value), printer_reach.Miss(code, cause, remedy),
+        doing=doing, printer=printer_name, backend=getattr(adapter, "name", None),
+    )
+    return PrinterError(said["error"]["message"], code=code)
+
+
+def _how_the_print_ended(state: Any, job: Any) -> str | None:
+    """How the print a watch was on has ended, or ``None`` while nothing says it has."""
+    from kiln.printers.base import PrinterStatus, ending_on_evidence
+
+    if state.confirmed_state is PrinterStatus.IDLE:
+        return ending_on_evidence(state, job)
+    return "failed" if state.confirmed_state is PrinterStatus.ERROR else None
+
+
+def _reports_until_it_stops(health_monitor: Any, session_id: str, deadline: float | None) -> Iterator[Any]:
+    """Every report of a watch, however far apart they come, until the watch stops or *deadline* passes.
+
+    Asked for a second at a time, so Ctrl+C is answered on every system.
+    """
+    while deadline is None or time.monotonic() < deadline:
+        try:
+            yield from health_monitor.iter_reports(session_id, timeout=1.0)
+        except KeyError:  # the watch has stopped
+            return
+        if not health_monitor.get_session(session_id).is_watching:
+            return
+
+
 @cli.command()
 @click.option("--interval", default=10.0, type=float, help="State poll interval in seconds (default: 10).")
 @click.option("--auto-pause/--no-auto-pause", default=True, help="Auto-pause on critical alerts (default: enabled).")
@@ -6827,10 +7103,12 @@ def monitor(ctx: click.Context, interval: float,
             auto_pause: bool, auto_cancel: bool, timeout: float, json_mode: bool) -> None:
     """Monitor a print job for safety anomalies.
 
-    Runs for the duration of the print, polling printer state at --interval.
-    Detects temperature drift, stalls, errors, and connection loss using
-    the same predictive + detective stack the MCP tools use.  Auto-pauses
-    on critical alerts by default.
+    Runs for the duration of the print, polling printer state at --interval,
+    and says how the print ended.  With nothing printing yet, waits up to
+    five minutes for a print to start.  Detects temperature drift, stalls,
+    errors, and connection loss using the same predictive + detective stack
+    the MCP tools use.  Auto-pauses on critical alerts by default; losing
+    touch with the printer never pauses it.
 
     Surfaces the same Tier-1 smart-monitoring fields the MCP
     ``monitor_print`` tool reports — predictive risk, detective failure
@@ -6840,7 +7118,9 @@ def monitor(ctx: click.Context, interval: float,
     \b
     Exit codes:
       0  — print completed successfully
-      1  — print failed, cancelled, or monitoring error
+      1  — print failed or was canceled, no print started, --timeout ran
+           out first, or monitoring error
+      4  — the printer went idle without saying how the print ended
       130 — interrupted by Ctrl+C
 
     \b
@@ -6865,13 +7145,56 @@ def monitor(ctx: click.Context, interval: float,
         MonitorPolicy,
         PrintHealthMonitor,
     )
+    from kiln.printers.base import UNREACHABLE_STATES, NothingBehind, PrinterStatus, silence_in_words, why_it_stopped
+    from kiln.printers.engagement import current as engaged_with
+    from kiln.printers.engagement import internal_read
+
+    deadline = _time.monotonic() + timeout if timeout > 0 else None
+
+    def say(message: str, **facts: Any) -> None:
+        """The watch's own word, beside its reports: a sentence, or one JSON object with --json."""
+        if json_mode:
+            click.echo(json.dumps({"ts": _time.time(), "printer": printer_name, **facts, "message": message}))
+        else:
+            click.echo(for_a_person(f"  {message}"))
 
     try:
-        # Resolve adapter early for friendly error messages, but the
-        # health monitor itself looks the printer up via the registry
-        # singleton when each tick runs.
+        # The health monitor looks the printer up in the registry by name on
+        # every tick, so this command puts it there, under its saved name.
+        from kiln.cli.config import configured_printer_name
+        from kiln.registry import get_printer_registry
+
+        asked_for = ctx.obj.get("printer")
         adapter = _get_adapter_from_ctx(ctx)
-        printer_name = ctx.obj.get("printer") or "default"
+        printer_name = configured_printer_name(asked_for) or asked_for or "default"
+        if printer_name not in get_printer_registry():
+            get_printer_registry().register(printer_name, adapter)
+        # The printer Kiln is already working with, so a plan for one printer is
+        # held to one here too, however many terminals are open.
+        if (working_with := engaged_with()) is not None:
+            _reach_saved_printers({working_with.label: working_with.label})
+
+        state = adapter.get_state()
+        if state.effective_state in UNREACHABLE_STATES:
+            raise _printer_did_not_answer(adapter, state, "watch the print", printer_name)
+        if not state.is_occupied:
+            say(
+                f"Nothing is printing on '{printer_name}' yet. Kiln starts watching when a print does.",
+                waiting_for_a_print=True,
+            )
+            give_up = _time.monotonic() + _PRINT_START_WAIT_S
+            give_up = give_up if deadline is None else min(give_up, deadline)
+            began = _time.monotonic()
+            while not state.is_occupied:
+                if _time.monotonic() >= give_up:
+                    say(
+                        f"No print started on '{printer_name}' in {silence_in_words(_time.monotonic() - began)}, "
+                        "so Kiln stopped watching. Start a print, then run this again.",
+                        ended_as=None,
+                    )
+                    sys.exit(1)
+                _time.sleep(min(max(interval, 0.1), 2.0))
+                state = adapter.get_state()
 
         # Build the policy directly from the CLI flags.  Wall-clock
         # timeout becomes the session timeout; check_count is set high
@@ -6913,30 +7236,30 @@ def monitor(ctx: click.Context, interval: float,
             interval_seconds=float(interval),
             policy=policy,
             output_stream=sys.stdout if json_mode else None,
-            enable_report_queue=not json_mode,
+            enable_report_queue=True,
         )
 
-        # In JSON mode the monitor itself writes the NDJSON stream;
-        # the CLI just blocks until the session ends (timeout, stop,
-        # or terminal status).  In Rich mode, consume the iterator
-        # and render each report.
-        exit_code = 0
-        try:
-            if json_mode:
-                # Wait for the loop to finish or timeout.  Polling on
-                # session.status keeps this dependency-free.
-                start = _time.time()
-                while True:
-                    session = health_monitor.get_session(session_id)
-                    if session.status.value not in ("monitoring",):
-                        break
-                    if timeout > 0 and (_time.time() - start) >= timeout + 5.0:
-                        break  # safety net beyond the policy's own timeout
-                    _time.sleep(0.5)
-            else:
-                from kiln.cli.output import progress_bar
+        # In JSON mode the monitor itself writes the NDJSON stream; in Rich
+        # mode each report is rendered here.  In both, each report is
+        # followed by a look at whether the print is over.
+        from kiln.cli.output import progress_bar
 
-                for report in health_monitor.iter_reports(session_id, timeout=30.0):
+        ended_as: str | None = None
+        gone = NothingBehind()
+        try:
+            for report in _reports_until_it_stops(health_monitor, session_id, deadline):
+                job: Any = None
+                try:
+                    with internal_read():
+                        state = adapter.get_state()
+                        if gone.for_too_long(state):
+                            break
+                        job = adapter.get_job()
+                        ended_as = _how_the_print_ended(state, job)
+                except PrinterError as exc:  # not answering: the report says so, and the watch goes on
+                    logger.debug("no reading of the print from %s: %s", printer_name, exc)
+
+                if not json_mode:
                     metrics = {m.metric_name: m for m in report.metrics}
 
                     parts: list[str] = []
@@ -6969,7 +7292,7 @@ def monitor(ctx: click.Context, interval: float,
                     try:
                         from kiln.hardware_stops import observe as _observe_hardware
 
-                        _hw = _observe_hardware(adapter, adapter.get_state(), adapter.get_job(), announce="chat")
+                        _hw = _observe_hardware(adapter, state, job, announce="chat") if job is not None else None
                     except Exception as _hw_exc:  # noqa: BLE001 -- never break a monitor tick
                         logger.debug("hardware plan read skipped: %s", _hw_exc)
                         _hw = None
@@ -6992,24 +7315,28 @@ def monitor(ctx: click.Context, interval: float,
                             _smart_exc,
                         )
 
-                    # End-of-print detection: print_progress >= 99% and
-                    # status is no longer CRITICAL ⇒ treat as completed.
-                    if progress is not None and progress.current_value >= 99.0:
-                        break
-
-            # Determine final exit code from session state.
-            session = health_monitor.get_session(session_id)
-            if session.status.value in ("failed", "stalled", "aborted") or any(
-                issue.get("auto_cancel_triggered")
-                for issue in session.issues
-            ):
-                exit_code = 1
+                if ended_as is not None:
+                    break
         finally:
             # Always tear down the background monitor so the daemon
             # thread stops.  KeyError if it already exited cleanly.
             with contextlib.suppress(KeyError):
                 health_monitor.stop_monitoring(printer_name)
 
+        if ended_as is None and gone.since is not None:
+            say(gone.print_stopped, session_id=session_id, ended_as="unknown")
+            sys.exit(4)
+        if ended_as is None:
+            when = f"after {silence_in_words(timeout)}, the time set with --timeout" if timeout > 0 else "early"
+            say(
+                f"Kiln stopped watching {when}. As far as Kiln can tell, the print is not over.",
+                session_id=session_id, ended_as=None,
+            )
+            sys.exit(1)
+        said, exit_code = _PRINT_ENDED[ended_as]
+        if state.confirmed_state is PrinterStatus.ERROR:
+            said = f"{said} {why_it_stopped(state)}"
+        say(said, session_id=session_id, ended_as=ended_as)
         sys.exit(exit_code)
 
     except KeyboardInterrupt:
@@ -7046,8 +7373,8 @@ def history(limit: int, filter_status: str | None, json_mode: bool) -> None:
     """Show print history from the local database, newest first.
 
     Every print this computer saw end, started from the queue or directly,
-    with how it ended, how long it took and, for a print Kiln started whose
-    file stated it, how much plastic it used.
+    with how it ended, how long it took and, for a print Kiln started, the
+    plastic and color it was made in and how much it used, where known.
     """
     try:
         from kiln.persistence import get_db
@@ -10480,7 +10807,8 @@ def stream(ctx: click.Context, port: int, do_stop: bool, do_check: bool, json_mo
 
             nearby = None
             if plate_state.camera_of(adapter) != "printer":
-                nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
+                with _camera_seen_through():
+                    nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
             if not has_camera_check(adapter) and nearby is None:
                 click.echo(format_error(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK", json_mode=json_mode))
                 sys.exit(1)
@@ -10717,6 +11045,36 @@ def _engaged_elsewhere(exc: BaseException) -> str | None:
     return " ".join(part for part in parts if part) or None
 
 
+def _say_ams(adapter: Any) -> None:
+    """``kiln setup``: say what a Bambu printer's spool changer holds."""
+    try:
+        ams_data = adapter.get_ams_status()
+        loaded = []
+        for unit in ams_data.get("units", []):
+            for tray in unit.get("trays", []):
+                tray_type = str(tray.get("tray_type", "") or "").strip()
+                if tray_type:
+                    loaded.append(tray)
+        if loaded:
+            click.echo(
+                click.style("  AMS visible!", fg="green")
+                + f" {len(loaded)} loaded tray(s) detected."
+            )
+            tray_now = str(ams_data.get("tray_now", "255"))
+            if tray_now == "255":
+                from kiln.bambu_trays import describe_tray_id, read_tray_id
+
+                selected = ams_data.get("tray_pre") or ams_data.get("tray_tar")
+                if selected not in (None, "", "255") and read_tray_id(selected, reading=ams_data) is not None:
+                    click.echo(f"  Selected AMS: {describe_tray_id(selected, reading=ams_data)}")
+                else:
+                    click.echo("  Active AMS tray not reported yet; start_print auto-routing will use loaded trays.")
+        else:
+            click.echo(click.style("  AMS reachable, but no loaded trays were reported.", fg="yellow"))
+    except Exception as exc:
+        click.echo(click.style(f"  AMS check failed: {_plain_words.said(exc)}", fg="yellow"))
+
+
 @cli.command()
 @click.option(
     "--skip-discovery",
@@ -10882,6 +11240,12 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
     name = click.prompt("  Friendly name for this printer", default=suggested_name)
     # Sanitize: lowercase, no spaces
     name = name.strip().lower().replace(" ", "-")
+    from kiln.printer_names import reserved_name_said
+
+    while not saved_name(name) and reserved_name_said(name):
+        click.echo(click.style(f"  {reserved_name_said(name)}", fg="yellow"))
+        name = click.prompt("  Friendly name for this printer", default=suggested_name)
+        name = name.strip().lower().replace(" ", "-")
     # A new name holding the printer's address or serial is said once, with
     # a clean one offered; typing their own name again keeps it.
     advice = None if saved_name(name) else name_advice(
@@ -10938,66 +11302,37 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
     ):
         if value:
             live_cfg[key] = value
+    from kiln import saved_login
+
+    state = None
+    unread: Exception | None = None
     try:
         adapter = _make_adapter(live_cfg)
         state = adapter.get_state()
-        connected = True
+    except Exception as exc:  # noqa: BLE001 -- what the printer answered, said below
+        unread = exc
+    login = saved_login.read_login(
+        printer_type, has_credential=bool(api_key or access_code), state=state, raised=unread
+    )
+    # A printer that answers and turns the code down has not connected.
+    connected = state is not None and login is not None and login.answer == saved_login.ACCEPTED
+    if connected:
         click.echo(click.style("  Connected!", fg="green") + f" Printer state: {state.state.value}")
-        if state.tool_temp_actual is not None:
-            click.echo(f"  Hotend: {state.tool_temp_actual:.0f}C")
-        if state.bed_temp_actual is not None:
-            click.echo(f"  Bed:    {state.bed_temp_actual:.0f}C")
+        for label, temperature in (("Hotend: ", "tool_temp_actual"), ("Bed:    ", "bed_temp_actual")):
+            if isinstance(reading := getattr(state, temperature, None), (int, float)):
+                click.echo(f"  {label}{reading:.0f}C")
         if printer_type == "bambu" and hasattr(adapter, "get_ams_status"):
-            try:
-                ams_data = adapter.get_ams_status()
-                loaded = []
-                for unit in ams_data.get("units", []):
-                    for tray in unit.get("trays", []):
-                        tray_type = str(tray.get("tray_type", "") or "").strip()
-                        if tray_type:
-                            loaded.append(tray)
-                if loaded:
-                    click.echo(
-                        click.style("  AMS visible!", fg="green")
-                        + f" {len(loaded)} loaded tray(s) detected."
-                    )
-                    tray_now = str(ams_data.get("tray_now", "255"))
-                    if tray_now == "255":
-                        from kiln.bambu_trays import describe_tray_id, read_tray_id
-
-                        selected = ams_data.get("tray_pre") or ams_data.get("tray_tar")
-                        if selected not in (None, "", "255") and read_tray_id(selected, reading=ams_data) is not None:
-                            click.echo(f"  Selected AMS: {describe_tray_id(selected, reading=ams_data)}")
-                        else:
-                            click.echo("  Active AMS tray not reported yet; start_print auto-routing will use loaded trays.")
-                else:
-                    click.echo(click.style("  AMS reachable, but no loaded trays were reported.", fg="yellow"))
-            except Exception as exc:
-                click.echo(click.style(f"  AMS check failed: {_plain_words.said(exc)}", fg="yellow"))
+            _say_ams(adapter)
         # The printer answered; now, without a frame, does its camera?
         from kiln.camera_check import camera_setup_line
 
-        _camera_handshake, _camera_line = camera_setup_line(adapter, door="cli")
+        try:
+            _camera_handshake, _camera_line = camera_setup_line(adapter, door="cli")
+        except Exception as exc:  # noqa: BLE001 -- a camera line never stands in the way of the save
+            logger.debug("camera handshake in setup skipped: %s", exc)
+            _camera_line = ""
         if _camera_line:
             click.echo(f"  {_camera_line}")
-    except PrinterError as exc:
-        if why := _engaged_elsewhere(exc):
-            click.echo(click.style(f"  Connection not tested: {why}", fg="yellow"))
-            click.echo("  The printer is saved anyway.")
-        else:
-            click.echo(click.style(f"  Connection test failed: {_plain_words.said(exc)}", fg="yellow"))
-            click.echo(
-                f"  The printer is saved anyway but may need correct credentials.\n"
-                f"  Update with: kiln auth --name {name} --host {host} "
-                f"--type {printer_type} --api-key <key>"
-            )
-    except Exception as exc:
-        click.echo(click.style(f"  Connection test failed: {_plain_words.said(exc)}", fg="yellow"))
-        click.echo(
-            f"  The printer is saved anyway but may need correct credentials.\n"
-            f"  Update with: kiln auth --name {name} --host {host} "
-            f"--type {printer_type} --api-key <key>"
-        )
 
     machine_identity = None
     if connected:
@@ -11017,7 +11352,7 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
                     machine_identity=machine_identity,
                     printer_model=printer_model,
                     set_active=True,
-                    probe=not connected,
+                    probe=login is None or login.answer == saved_login.UNCHECKED,
                 )
                 break
             except PrinterNameTaken as exc:
@@ -11025,6 +11360,14 @@ def setup(skip_discovery: bool, discovery_timeout: float) -> None:
                 click.echo(click.style(f"  {_plain_words.said(exc)}", fg="yellow"))
                 name = click.prompt("  Friendly name for this printer", default=exc.suggested_name)
                 name = name.strip().lower().replace(" ", "-")
+        # The save asked the address again when the test above had no answer,
+        # so an unchecked login is worded with that in hand.
+        unchecked = login is not None and login.answer == saved_login.UNCHECKED
+        after = saved_login.after_save(
+            saved, login=None if unchecked else login, state=state, raised=unread, terminal=True
+        ) or (saved_login.AfterSave(login) if login is not None else None)
+        for index, line in enumerate(after.lines if after is not None else ()):
+            click.echo(click.style(f"  {line}", fg="yellow" if index or not connected else None))
         click.echo(f"  Saved printer '{name}' to {saved.path}")
         if saved.notice:
             click.echo(click.style(f"  {saved.notice}", fg="yellow"))
@@ -12188,6 +12531,8 @@ def generate_and_print_cmd(
 
         slice_result, _placement_info = _cli_placed_slice(
             ctx, model_path, plan=plan, placement=placement, json_mode=json_mode,
+            # The file is sent to the printer here, and --auto-print starts it.
+            starts_nothing=False,
             **owner_asks(soft_nozzle_confirmed, filament_map, mixed_nozzle_experiment),
             slicer_path=slicer,
             extra_args=plan["extra_args"] or None,
@@ -13004,10 +13349,9 @@ def _deep_network_diagnostics(host: str, printer_cfg: dict) -> list[dict]:
                     "ok": False,
                     "detail": (
                         f"{' '.join(backend_for('bambu').first)} The access code "
-                        f"is {need_where('bambu', 'access_code')}. After enabling, "
-                        "wait 30-60 seconds for MQTT to start. If it still "
-                        "fails, power cycle the printer with LAN mode OFF, "
-                        "let it fully boot, then enable LAN Only Mode."
+                        f"is {need_where('bambu', 'access_code')}. If the printer "
+                        "has just started, give it a minute to answer. If it "
+                        "still does not, switch it off and on, and try again."
                     ),
                 }
             )
@@ -13304,25 +13648,32 @@ def _doctor_homing_how(adapter: Any) -> tuple[str, bool]:
     ), True
 
 
+def _failed_checks(report: dict[str, Any], otherwise: str) -> str:
+    """The checks a connection report failed, by name, or *otherwise* when it names none."""
+    failed = [
+        c.get("name", "unknown")
+        for c in report.get("checks", [])
+        if isinstance(c, dict) and not c.get("ok", False) and not c.get("warn", False)
+    ]
+    return ", ".join(failed) or otherwise
+
+
 def _diagnostics_failed(*reports: dict[str, Any] | None) -> bool:
     """Whether any connection report given says the printer did not answer."""
     return any(r is not None and not r.get("ok", False) for r in reports)
 
 
-def _auth_added_offer(name: str, data: dict[str, Any]) -> list[str]:
+def _auth_added_offer(name: str, data: dict[str, Any], *, state: Any) -> list[str]:
     """``kiln auth``'s side of :func:`kiln.printer_added.after_added`, for a
-    printer that answers: the offer goes into *data* as ``learn``, and comes
-    back as the lines a person reads (the offer, then what a yes is told).
-    Never raises."""
+    printer that answered with *state*: the offer goes into *data* as
+    ``learn``, and comes back as the lines a person reads (the offer, then
+    what a yes is told).  Never raises."""
     try:
         from kiln.printer_added import LEARN_KEY, after_added
-        from kiln.printers.engagement import internal_read
 
-        adapter = _make_adapter(load_printer_config(name))
-        with internal_read():
-            state = adapter.get_state()
         if not getattr(state, "connected", False):
             return []
+        adapter = _make_adapter(saved_printer_config(name))
         learn = after_added(adapter, name, state=state, ask_status=False).get(LEARN_KEY)
         if not learn:
             return []
@@ -13367,6 +13718,8 @@ def _doctor_camera_check(printer: str, adapter: Any) -> dict[str, Any] | None:
     health = camera_addon.health()
     if health["installed"]:
         return {"name": "camera", "ok": True, "detail": camera_addon.WORDS["doctor_ready"], "source": health["source"]}
+    if not camera_addon.waits_for_person():
+        return {"name": "camera", "ok": True, "detail": camera_addon.WORDS["doctor_by_itself"].format(printer=printer)}
     command = camera_addon.block(printer_name=printer, moment="health")["command"]
     return {
         "name": "camera",
@@ -13567,6 +13920,12 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
     except Exception as exc:
         checks.append({"name": "config", "ok": False, "detail": str(exc)})
+    # A printer saved under the word "default" beside the active printer, or
+    # one Kiln gave a name of its own (kiln.saved_as_default, the one reader).
+    from kiln.saved_as_default import listing as _default_word_listing
+
+    for _note in _default_word_listing("terminal")["notes"]:
+        checks.append({"name": "printer_names", "ok": True, "warn": True, "detail": _note})
 
     # 5b. Printer names: a saved name holding a printer's address or serial
     # goes wherever the name goes.  A checkup says so on every run.
@@ -15193,12 +15552,20 @@ def health(ctx: click.Context, json_mode: bool) -> None:
         checks: dict[str, Any] = {}
 
         # Printer connectivity
+        from kiln.cli.config import configured_printer_name
+        from kiln.printers.base import UNREACHABLE_STATES, PrinterStatus, why_it_stopped
+
         try:
             adapter = _get_adapter_from_ctx(ctx)
             state = adapter.get_state()
+            if state.effective_state in UNREACHABLE_STATES:
+                name = configured_printer_name(ctx.obj.get("printer")) or "The printer"
+                raise _printer_did_not_answer(adapter, state, "check it", name)
             checks["printer_online"] = True
-            checks["printer_state"] = state.status.value if hasattr(state.status, "value") else str(state.status)
-        except (PrinterError, click.ClickException, Exception) as exc:
+            checks["printer_state"] = state.effective_state.value
+            if state.state is PrinterStatus.ERROR:
+                checks["printer_fault"] = why_it_stopped(state)
+        except Exception as exc:  # noqa: BLE001 -- the check says why, and the other checks still run
             if why := _engaged_elsewhere(exc):
                 # Unknown, not offline: the rule did not let Kiln look.
                 checks["printer_online"] = None
@@ -15264,7 +15631,7 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             checks["mcp_clients_error"] = str(exc)
 
         # A printer Kiln was not allowed to look at is not a fault.
-        healthy = checks.get("printer_online", False) is not False
+        healthy = checks.get("printer_online", False) is not False and "printer_fault" not in checks
         checks["healthy"] = healthy
 
         if json_mode:
@@ -15274,12 +15641,14 @@ def health(ctx: click.Context, json_mode: bool) -> None:
             mark_fail = "x"
             click.echo("System Health:")
             # Printer
-            if checks.get("printer_online"):
+            if checks.get("printer_fault"):
+                click.echo(for_a_person(f"  [{mark_fail}] Printer: online, with an error. {checks['printer_fault']}"))
+            elif checks.get("printer_online"):
                 click.echo(f"  [{mark_ok}] Printer: online ({checks.get('printer_state', 'unknown')})")
             elif checks.get("printer_online") is None and checks.get("printer_not_checked"):
                 click.echo(f"  [~] Printer: not checked ({checks['printer_not_checked']})")
             else:
-                click.echo(f"  [{mark_fail}] Printer: offline ({checks.get('printer_error', 'unknown')})")
+                click.echo(for_a_person(f"  [{mark_fail}] Printer: offline ({checks.get('printer_error', 'unknown')})"))
             # Slicer
             mark = mark_ok if checks.get("slicer_available") else mark_fail
             click.echo(f"  [{mark}] Slicer: {checks.get('slicer_said') or 'not found'}")

@@ -20,6 +20,7 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    nothing_behind_state,
 )
 
 #: Every shipped backend, and whether it is expected to know its firmware's
@@ -229,6 +230,45 @@ def test_the_tool_refuses_mid_print(monkeypatch):
     adapter.clear_error.assert_not_called()
 
 
+def _asked(monkeypatch, *states):
+    """The tool's answer at a printer that reads as *states*, one look after another, and the printer."""
+    from unittest.mock import MagicMock
+
+    from kiln import server
+
+    adapter = MagicMock()
+    adapter.name = "stand-in"
+    adapter.capabilities = PrinterCapabilities(can_clear_error=True)
+    adapter.get_state.side_effect = list(states)
+    adapter.clear_error.return_value = PrintResult(success=True, message="sent")
+    monkeypatch.setattr(server, "_get_adapter", lambda: adapter)
+    return _tool(server)(), adapter
+
+
+@pytest.mark.parametrize("state", [
+    PrinterState(connected=False, state=PrinterStatus.OFFLINE),
+    PrinterState(connected=True, state=PrinterStatus.UNKNOWN),
+    PrinterState(connected=True, state=PrinterStatus.STALE, state_age_seconds=400.0),
+], ids=["no_answer", "does_not_say", "old_answer"])
+def test_a_printer_that_does_not_say_what_it_is_doing_is_sent_nothing(monkeypatch, state):
+    """It may be printing, and an acknowledgement that restarts the board ends that print."""
+    result, adapter = _asked(monkeypatch, state)
+
+    assert result["success"] is False
+    assert result["error"]["message"]
+    adapter.clear_error.assert_not_called()
+
+
+def test_a_program_that_has_lost_its_printer_is_still_sent_the_clear(monkeypatch):
+    """No print is on a printer its own program cannot reach, and the clear is how that one comes back."""
+    lost = nothing_behind_state("The printer's own program has no printer behind it.")
+    result, adapter = _asked(monkeypatch, lost, lost)
+
+    assert result["success"] is True
+    adapter.clear_error.assert_called_once_with()
+    assert result["cleared"] is None, "a printer that is not back yet has not said its error is gone"
+
+
 def test_the_tool_reports_the_state_it_read_back(monkeypatch):
     """Not the state it hoped for.
 
@@ -345,13 +385,13 @@ def test_a_stale_read_back_does_not_say_cleared(monkeypatch):
     assert result["cleared"] is None
 
 
-def test_a_klipper_shutdown_still_reaches_the_firmware_clear(monkeypatch):
-    """Moonraker reads Klipper's ``shutdown`` as offline while connected,
-    and ``FIRMWARE_RESTART`` is the way out of it."""
+@pytest.mark.parametrize("before", [PrinterStatus.ERROR, PrinterStatus.OFFLINE], ids=["klipper_shutdown", "answers_that_it_is_off"])
+def test_a_printer_that_has_stopped_itself_still_gets_the_clear(monkeypatch, before):
+    """The clear is the way out of a shutdown, and one that answers that it is off has no print on it."""
     from kiln import server
 
     adapter = _stand_in(
-        PrinterState(connected=True, state=PrinterStatus.OFFLINE),
+        PrinterState(connected=True, state=before),
         PrinterState(connected=True, state=PrinterStatus.IDLE),
     )
     monkeypatch.setattr(server, "_get_adapter", lambda: adapter)

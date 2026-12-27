@@ -525,14 +525,25 @@ class TestGetState:
         assert state.connected is False
         assert state.state == PrinterStatus.OFFLINE
 
-    def test_offline_on_serial_error(self):
+    def test_a_port_that_gave_out_is_offline(self):
+        mock_ser = _make_mock_serial()
+        adapter = _build_adapter(mock_ser)
+        mock_ser.write.side_effect = OSError("device not configured")
+
+        state = adapter.get_state()
+        assert state.connected is False
+        assert state.state == PrinterStatus.OFFLINE
+        assert "USB cable" in state.remedy
+
+    def test_a_board_that_does_not_answer_is_silent_not_offline(self):
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
 
         with patch.object(adapter, "_send_command", side_effect=PrinterError("dead")):
             state = adapter.get_state()
-            assert state.connected is False
-            assert state.state == PrinterStatus.OFFLINE
+        assert state.state == PrinterStatus.STALE
+        assert state.cause == "reachable_but_silent"
+        assert "USB port is there" in state.remedy
 
     def test_print_complete_maps_to_idle(self):
         mock_ser = _make_mock_serial(readline_responses=[
@@ -544,8 +555,8 @@ class TestGetState:
         state = adapter.get_state()
         assert state.state == PrinterStatus.IDLE
 
-    def test_m27_failure_defaults_to_idle(self):
-        """If M27 fails, get_state still returns IDLE (not crash)."""
+    def test_an_m27_that_fails_says_nothing_of_a_print(self):
+        """If M27 fails, get_state still answers, and does not call the printer idle."""
         mock_ser = _make_mock_serial()
         adapter = _build_adapter(mock_ser)
 
@@ -559,7 +570,7 @@ class TestGetState:
 
         with patch.object(adapter, "_send_command", side_effect=_selective_send):
             state = adapter.get_state()
-            assert state.state == PrinterStatus.IDLE
+            assert state.state == PrinterStatus.UNKNOWN
 
     def test_to_dict_serializes_state(self):
         mock_ser = _make_mock_serial(readline_responses=[
@@ -780,7 +791,7 @@ class TestDeleteFile:
     """Tests for delete_file() M30 command."""
 
     def test_successful_delete(self):
-        mock_ser = _make_mock_serial(readline_responses=[b"ok\n"])
+        mock_ser = _make_mock_serial(readline_responses=[b"Not SD printing\n", b"ok\n", b"ok\n"])
         adapter = _build_adapter(mock_ser)
         result = adapter.delete_file("BENCHY.GCO")
         assert result is True
@@ -791,7 +802,7 @@ class TestDeleteFile:
 
         with patch.object(
             adapter, "_send_command",
-            side_effect=PrinterError("M30 failed"),
+            side_effect=["Not SD printing\nok", PrinterError("M30 failed")],
         ), pytest.raises(PrinterError, match="M30 failed"):
             adapter.delete_file("BENCHY.GCO")
 
@@ -1752,7 +1763,7 @@ class TestReturnTypes:
         assert isinstance(result, PrintResult)
 
     def test_delete_file_returns_bool(self):
-        mock_ser = _make_mock_serial(readline_responses=[b"ok\n"])
+        mock_ser = _make_mock_serial(readline_responses=[b"Not SD printing\n", b"ok\n", b"ok\n"])
         adapter = _build_adapter(mock_ser)
         result = adapter.delete_file("FILE.GCO")
         assert result is True

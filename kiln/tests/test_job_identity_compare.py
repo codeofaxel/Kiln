@@ -173,3 +173,34 @@ class TestSameJobIsUnchanged:
 
         changed = [(a, b, same_job(a, b)) for a, b in pairs if same_job(a, b) != _same_job_before(a, b)]
         assert changed == []
+
+
+class TestAPrintSeenUnderWay:
+    """Another id with another name is another print, however far it says it is."""
+
+    @staticmethod
+    def _seen(**more):
+        from kiln.printers.job_identity import SeenAs
+
+        seen = SeenAs(under_way=True)
+        seen.remember(JobProgress(**{"file_name": "bracket.gcode", "job_id": "918273", "completion": 10.0, **more}))
+        return seen
+
+    @pytest.mark.parametrize("completion", [None, 10.0, 40.0])
+    def test_neither_its_id_nor_its_name_is_another_print(self, completion):
+        seen = self._seen()
+        other = JobProgress(file_name="mug.gcode", job_id="918274", completion=completion)
+        assert seen.moved_on(other, unseen_for=1.0) is True
+        assert seen.moved_on(other, unseen_for=1.0) is True, "it is never taken for the print watched"
+
+    def test_one_print_going_by_a_second_name_is_still_the_print(self):
+        seen = self._seen()
+        assert seen.moved_on(JobProgress(file_name="Bracket (1)", job_id="918273", completion=11.0), unseen_for=1.0) is False
+        assert seen.moved_on(JobProgress(file_name="bracket.gcode", job_id="55", completion=12.0), unseen_for=1.0) is False
+
+    def test_a_watch_begun_before_the_print_was_named_follows_it(self):
+        from kiln.printers.job_identity import SeenAs
+
+        seen = SeenAs()
+        seen.remember(JobProgress(file_name="yesterday.gcode", job_id="1", completion=100.0))
+        assert seen.moved_on(JobProgress(file_name="bracket.gcode", job_id="2", completion=0.0), unseen_for=1.0) is False

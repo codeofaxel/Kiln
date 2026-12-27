@@ -184,7 +184,7 @@ class TestOctoPrintUpdateFirmware:
     def test_update_specific_component(self) -> None:
         adapter = _adapter()
         state_resp = _mock_response(json_data={
-            "state": {"flags": {"printing": False, "operational": True}},
+            "state": {"flags": {"printing": False, "operational": True, "ready": True}},
         })
         update_resp = _mock_response(json_data={"ok": True})
 
@@ -200,7 +200,7 @@ class TestOctoPrintUpdateFirmware:
     def test_update_all_auto_discovers_targets(self) -> None:
         adapter = _adapter()
         state_resp = _mock_response(json_data={
-            "state": {"flags": {"printing": False, "operational": True}},
+            "state": {"flags": {"printing": False, "operational": True, "ready": True}},
         })
         check_resp = _mock_response(json_data={
             "busy": False,
@@ -229,7 +229,7 @@ class TestOctoPrintUpdateFirmware:
     def test_update_all_no_updates_available(self) -> None:
         adapter = _adapter()
         state_resp = _mock_response(json_data={
-            "state": {"flags": {"printing": False, "operational": True}},
+            "state": {"flags": {"printing": False, "operational": True, "ready": True}},
         })
         check_resp = _mock_response(json_data={
             "busy": False,
@@ -264,7 +264,7 @@ class TestOctoPrintUpdateFirmware:
     def test_http_failure_raises_printer_error(self) -> None:
         adapter = _adapter()
         state_resp = _mock_response(json_data={
-            "state": {"flags": {"printing": False, "operational": True}},
+            "state": {"flags": {"printing": False, "operational": True, "ready": True}},
         })
 
         with mock.patch.object(
@@ -277,7 +277,7 @@ class TestOctoPrintUpdateFirmware:
         """When get_firmware_status returns None, update_firmware raises."""
         adapter = _adapter()
         state_resp = _mock_response(json_data={
-            "state": {"flags": {"printing": False, "operational": True}},
+            "state": {"flags": {"printing": False, "operational": True, "ready": True}},
         })
 
         with mock.patch.object(

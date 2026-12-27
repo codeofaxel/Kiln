@@ -77,11 +77,14 @@ import uuid
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kiln import plain_words as _plain_words
 from kiln.cli_command import kiln_command
 from kiln.served_answer import read_refusal
+
+if TYPE_CHECKING:
+    from kiln.auth_session import ApiBearer
 
 logger = logging.getLogger(__name__)
 
@@ -748,22 +751,23 @@ def call_served(tool: str, *, kinds: tuple[str, ...] = ("designs",), **kwargs: A
 
 def _request(
     tool: str, method: str, path: str, body: dict[str, Any] | None = None, *,
-    timeout: float | None = None, content: bytes | None = None, raw: bool = False,
+    timeout: float | None = None, content: bytes | None = None, raw: bool = False, bearer: ApiBearer | None = None,
 ) -> dict[str, Any]:
     """Call one of Kiln's cloud routes as the signed-in person.
 
     *body* goes as JSON; *content*, when given, goes instead as the file's
     own bytes (``application/octet-stream``).  With *raw*, a success comes
-    back as ``{"content": <the answer's own bytes>}``.
+    back as ``{"content": <the answer's own bytes>}``.  With *bearer*, the
+    call is made as that sign-in whoever has signed in since; without it, as
+    the one this computer holds now.
     """
     import httpx
 
     from kiln.auth_session import _api_base, resolve_api_bearer
     from kiln.served_answer import envelope_for_http, envelope_for_transport
 
-    resolved = resolve_api_bearer()
-    bearer = resolved.token
-    if not bearer:
+    resolved = bearer if bearer is not None else resolve_api_bearer()
+    if not resolved.token:
         from kiln.tiers_and_terms import signed_out_message, signin_hint_fields
 
         if resolved.state == "needs_signin":
@@ -796,7 +800,7 @@ def _request(
         return refusal
     from kiln.api_device import client_headers
 
-    headers = client_headers({"Authorization": f"Bearer {bearer}"})
+    headers = client_headers({"Authorization": f"Bearer {resolved.token}"})
     sent: dict[str, Any] = {"json": body}
     if content is not None:
         sent = {"content": content}

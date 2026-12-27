@@ -194,8 +194,9 @@ def test_connect_reports_exhausted_sessions() -> None:
     fake = _rrf3(rr_connect={"err": 2})
     adapter = fake.install(_adapter())
 
-    with pytest.raises(PrinterError, match="no free session slots"):
-        adapter.get_state()
+    state = adapter.get_state()
+    assert state.state is PrinterStatus.CONNECTION_LIMIT
+    assert "Duet Web Control" in state.remedy
 
 
 def test_connect_happens_once_and_is_reused() -> None:

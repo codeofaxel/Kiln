@@ -133,3 +133,128 @@ def compare(a: JobIdentity | None, b: JobIdentity | None) -> str:
 def same_job(a: JobIdentity | None, b: JobIdentity | None) -> bool:
     """Whether *a* and *b* are the same print."""
     return compare(a, b) == SAME
+
+
+#: Unseen this long, the printer has had time to end one print and begin another.
+OUT_OF_SIGHT_S = 60.0
+#: How far back a print's progress has to be, in percent, to be a new run of the same file.
+_STARTED_OVER_PERCENT = 5.0
+
+
+def _named(job: Any) -> JobIdentity | None:
+    """The name *job* goes by.  The place a printer reads a plate from is none."""
+    from kiln.printers.base import is_plate_path
+
+    return None if is_plate_path(getattr(job, "file_name", None)) else resolve_label(job)
+
+
+def _figure(job: Any, name: str) -> float | None:
+    """A number *job* reports, or ``None``."""
+    value = getattr(job, name, None)
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return float(value) if ok else None
+
+
+class SeenAs:
+    """One print as a watch has seen it: every id and name it went by, how far
+    it had got and when, to tell another print from it.  Kept by whatever
+    watches a print, and fed at every reading it takes the print's word from.
+    *under_way*: the print is past its start, where a printer can still be
+    naming the one before."""
+
+    def __init__(self, *, under_way: bool = False) -> None:
+        self.ids: set[str] = set()
+        self.names: dict[str, JobIdentity] = {}
+        self._seen_at = 0.0
+        self._percent: float | None = None
+        self._printed_for: float | None = None
+        self._got_further = under_way
+
+    def __bool__(self) -> bool:
+        return bool(self.ids or self.names)
+
+    def remember(self, job: Any) -> None:
+        """Take in a reading of the print watched, which *job* is."""
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), _named(job)
+        if job_id is not None:
+            self.ids.add(job_id)
+        # Never a known start traded for none.
+        if named is not None and (named.label not in self.names or named.started_at is not None):
+            self.names[named.label] = named
+        percent, printed_for = _figure(job, "completion"), _figure(job, "print_time_seconds")
+        if percent is not None:
+            self._got_further = self._got_further or (self._percent is not None and percent > self._percent)
+            self._percent = percent
+        if printed_for is not None:
+            self._printed_for = printed_for
+        self._seen_at = time.time()
+
+    def compare(self, job: Any) -> str:
+        """Whether *job* is the print watched: ``SAME``, ``DIFFERENT`` or
+        ``UNKNOWN``.  Judged by ids when both sides have one, else by names;
+        the same name with a later start is told apart by the print's own
+        clock where that can tell them."""
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), _named(job)
+        if job_id is not None and self.ids:
+            return SAME if job_id in self.ids else DIFFERENT
+        if named is None or not self.names:
+            return UNKNOWN
+        if named.label not in self.names:
+            return DIFFERENT
+        answer = compare(named, self.names[named.label])
+        if answer != DIFFERENT:
+            return answer
+        if named.started_at is not None and named.started_at < self._seen_at:
+            return SAME                 # it was printing already when it was last seen
+        printed_for = _figure(job, "print_time_seconds")
+        went_back = printed_for is not None and self._printed_for is not None and printed_for < self._printed_for
+        return DIFFERENT if went_back else UNKNOWN
+
+    def may_be_a_new_run(self, job: Any) -> bool:
+        """Whether *job* is the same file, either paused for long since it was
+        last seen or begun again, with nothing to say which."""
+        named = _named(job)
+        return named is not None and named.label in self.names and self.compare(job) == UNKNOWN
+
+    def moved_on(self, job: Any, *, unseen_for: float | None = None) -> bool:
+        """Take in what is on the printer *unseen_for* seconds after the last
+        reading: ``True`` when it is another print than the one watched.  Out
+        of sight, another id or name is another print, and so is the same file
+        well behind.  In sight, one print can go by two names, so it has to be
+        behind a print seen getting further, or go by neither its id nor its
+        name."""
+        unseen_for = time.time() - self._seen_at if unseen_for is None else unseen_for
+        answer, percent = self.compare(job), _figure(job, "completion")
+        behind = 0.0 if percent is None or self._percent is None else self._percent - percent
+        if unseen_for >= OUT_OF_SIGHT_S:
+            new_run = behind > _STARTED_OVER_PERCENT and clean_native_id(getattr(job, "job_id", None)) not in self.ids
+            another = answer == DIFFERENT or new_run
+        elif answer == DIFFERENT and self._got_further and self._goes_by_nothing_known(job):
+            another = True
+        elif answer == DIFFERENT and percent is None:
+            return False                # no telling yet, so its name is not taken for the print's
+        else:
+            another = answer == DIFFERENT and behind > 0 and self._got_further
+        if not another:
+            self.remember(job)
+        return another
+
+    def _goes_by_nothing_known(self, job: Any) -> bool:
+        """Whether *job* states an id and a name, and the print watched, which
+        has both, was never seen by either."""
+        job_id, named = clean_native_id(getattr(job, "job_id", None)), _named(job)
+        return bool(
+            job_id and named is not None and self.ids and self.names
+            and job_id not in self.ids and named.label not in self.names
+        )
+
+    def another_print(self, state: Any, job: Any, *, unseen_for: float) -> bool:
+        """Whether a reading taken *unseen_for* seconds after the last one is
+        about another print: the one on the printer now, or, on a printer that
+        is done, one it ended in a stretch long enough for another."""
+        from kiln.printers.base import PRINT_OVER_STATES
+
+        if getattr(state, "is_occupied", False) is True:
+            return self.moved_on(job, unseen_for=unseen_for)
+        done = state.confirmed_state in PRINT_OVER_STATES
+        return done and unseen_for >= OUT_OF_SIGHT_S and self.compare(job) == DIFFERENT

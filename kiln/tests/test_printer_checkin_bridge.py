@@ -44,7 +44,7 @@ BODY_FIELDS = {"machine_code", "printer_label", "prints", "repair", "fixes", "an
 RECORD_FIELDS = {
     "job_id", "outcome", "failure_mode", "determined_by", "created_at", "started_at", "ended_at",
     "design_id", "file_hash", "file_code", "material_type", "nozzle_diameter_mm", "spool_code",
-    "settings_code", "firmware", "progress_at_end", "machine_code",
+    "settings_code", "firmware", "progress_at_end", "machine_code", "fault_code",
 }
 REPAIR_FIELDS = {"state", "since", "marked_at", "repaired_at", "kind"}
 
@@ -225,6 +225,17 @@ class TestWhatLeaves:
                         "temp_tool", "spool-raw-id-77", SERIAL, SERIAL.lower(), HOST, world.fingerprint,
                         "s3cret-access", "Elm St", "bambu_a1"):
             assert private not in sent, private
+
+    def test_a_print_carries_the_code_the_printer_showed_and_only_when_it_showed_one(self, world):
+        """As the printer's own screen writes it, and nothing else about it."""
+        _print(world, "cutter", "failed", "mechanical", days_ago=0.4, print_error=0x12008001)
+        _print(world, "came-out", days_ago=0.3)
+        _print(world, "no-code", "failed", "mechanical", days_ago=0.2, print_error=0)
+        checkin.ask_now("Shop A1", db=world.db)
+        sent = sorted(world.servers.calls[-1]["body"]["prints"], key=lambda r: r["created_at"])
+        assert [record.get("fault_code") for record in sent] == ["1200-8001", None, None]
+        assert "fault_code" not in sent[1] and "fault_code" not in sent[2]
+        assert set(sent[0]) <= RECORD_FIELDS
 
     def test_one_file_gets_one_code_and_another_file_another(self, world):
         from kiln.outbound_guard import file_code, file_hash_code, job_code, machine_code, spool_code

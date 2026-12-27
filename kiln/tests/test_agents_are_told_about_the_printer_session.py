@@ -25,7 +25,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
     monkeypatch.delenv("KILN_LICENSE_KEY", raising=False)
     monkeypatch.setattr("kiln.terms.sync_to_account", lambda **k: None)
-    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: ["garage"]))
+    monkeypatch.setattr(server, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: ["garage"]))
     monkeypatch.setattr(server, "_marketplace_registry", types.SimpleNamespace(connected=[]))
     return server
 
@@ -45,7 +45,7 @@ class TestConnectInstructions:
         assert text.index(AGENT_LEARN_LINE) > text.index("CONSENT:"), "it must never push consent down"
 
     def test_a_fresh_install_hears_it_too(self, install, monkeypatch):
-        monkeypatch.setattr(install, "_get_registry", lambda: types.SimpleNamespace(list_names=lambda: []))
+        monkeypatch.setattr(install, "_get_registry", lambda: types.SimpleNamespace(list_machines=lambda: []))
         assert AGENT_LEARN_LINE in install._build_instructions()
 
     def test_consent_stays_above_the_cut(self, install):

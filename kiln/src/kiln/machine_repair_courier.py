@@ -46,6 +46,7 @@ exists; it never raises and never waits.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -70,6 +71,13 @@ _GATHER_S = 3.0
 _WAIT_S = 15.0
 #: How long a tool reply waits for the account before answering without it.
 _ACCOUNT_REPLY_WAIT_S = 8.0
+
+#: How long this computer waits before it asks again (seconds) when the
+#: account did not say, and the least and the most it waits when it did.
+ASK_AGAIN_S = 300.0
+_ASK_AGAIN_MIN_S, _ASK_AGAIN_MAX_S = 60.0, 3600.0
+#: The most names one printer is asked about under.
+_MAX_NAMES = 8
 
 _SYNC_ID = re.compile(r"^[0-9a-f]{32}$")
 _QUESTION_ID = re.compile(r"^q:[0-9a-f]{16,32}$")
@@ -167,11 +175,18 @@ def account_mark(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     return out
 
 
-def _model_of(adapter: Any) -> str | None:
-    try:
-        from kiln.community_autofire import resolve_adapter_model
+def name_code(name: str) -> str:
+    """The one-way code of a printer's name here: what tells the account which
+    of the printers on the website this one is, without the name."""
+    said = str(name).strip()[:64].strip().lower()
+    return "nc:" + hashlib.sha256(f"kiln-printer-name-v1|{said}".encode()).hexdigest()[:24]
 
-        model = resolve_adapter_model(adapter)
+
+def _model_of(adapter: Any, *, open_printer: bool = True) -> str | None:
+    try:
+        from kiln.community_autofire import _declared_model, resolve_adapter_model
+
+        model = resolve_adapter_model(adapter) if open_printer else _declared_model(adapter)
     except Exception:  # noqa: BLE001 -- the model word is a label; the code is the identity
         model = getattr(adapter, "printer_model", None) or getattr(adapter, "_printer_model", None)
     text = " ".join(str(model or "").split())
@@ -225,15 +240,17 @@ def _take_kit_sizes(machines: dict[str, Any], by_code: dict[str, dict[str, Any]]
     return taken
 
 
-def announcements(registry: Any = None) -> list[dict[str, Any]]:
+def announcements(registry: Any = None, *, open_printer: bool = True) -> list[dict[str, Any]]:
     """One announcement per printer set up here that Kiln can tell apart:
     ``{"fingerprint", "name", "machine_code", "model", "shared_code",
-    "controller_code"}``.  The fingerprint and name never leave; they key
-    what comes back.  A shared code two printers here both carry is left off
-    both."""
+    "controller_code", "name_codes"}``.  The fingerprint and name never leave;
+    they key what comes back.  ``name_codes`` are the one-way codes of every
+    name it is saved under.  A shared code two printers here both carry is
+    left off both.  Without *open_printer* no printer is asked for its model:
+    one nobody declared is left out."""
     from kiln.machine_repairs import controller_code, shared_code
     from kiln.outbound_guard import machine_code
-    from kiln.registry import stable_machine_fingerprint
+    from kiln.registry import ACTIVE_ALIAS, stable_machine_fingerprint
 
     if registry is None:
         import kiln.server as _srv
@@ -241,6 +258,9 @@ def announcements(registry: Any = None) -> list[dict[str, Any]]:
         registry = _srv._get_registry()
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
+    names: dict[str, list[str]] = {}
+    for name, adapter in registry.list_all().items():
+        names.setdefault(stable_machine_fingerprint(adapter) or "", []).append(str(name))
     for name, adapter in registry.list_all().items():
         fp = stable_machine_fingerprint(adapter)
         if not fp or fp in seen:
@@ -250,7 +270,9 @@ def announcements(registry: Any = None) -> list[dict[str, Any]]:
         if not code:
             continue
         entry: dict[str, Any] = {"fingerprint": fp, "name": str(name), "machine_code": code}
-        model = _model_of(adapter)
+        own = [n for n in names[fp] if n.strip().lower() != ACTIVE_ALIAS] or names[fp]
+        entry["name_codes"] = [name_code(n) for n in own][:_MAX_NAMES]
+        model = _model_of(adapter, open_printer=open_printer)
         if model:
             entry["model"] = model
         shared = shared_code(adapter)
@@ -349,12 +371,40 @@ def open_questions(fingerprint_or_adapter: Any) -> list[dict[str, Any]]:
         return [dict(q) for q in _questions.get(code or "", [])]
 
 
+def _held(db: Any, printers: list[dict[str, Any]]) -> dict[str, bool]:
+    """Whether this computer's own record holds each printer now."""
+    return {p["machine_code"]: db.machine_condition(p["fingerprint"])["state"] == "needs_repair" for p in printers}
+
+
 def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
-         timeout: float | None = None) -> dict[str, Any]:
+         timeout: float | None = None, open_printer: bool = True) -> dict[str, Any]:
     """Send every mark the account has not taken, announce this computer's
     printers, and bring down the account's marks and open questions for
-    them.  Returns what happened, in words a caller can show; never raises
-    for the network."""
+    them.  When what came down changed whether a printer is held here, once
+    more, so the account knows it.  Returns what happened, in words a caller
+    can show; never raises for the network."""
+    how = {"db": db, "registry": registry, "limit": limit, "timeout": timeout, "open_printer": open_printer}
+    out, changed = _sync(**how)
+    if changed:
+        _sync(**how)
+    return out
+
+
+def ask() -> float:
+    """Ask the account for the marks on this computer's printers, with nobody
+    at it, and how long to wait before asking again (seconds).  A miss of any
+    kind changes nothing here."""
+    try:
+        said = sync(open_printer=False).get("ask_again_s")
+    except Exception:  # noqa: BLE001 -- the next ask tries again
+        logger.debug("printer repair courier: asking failed", exc_info=True)
+        said = None
+    again = float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) else ASK_AGAIN_S
+    return min(_ASK_AGAIN_MAX_S, max(_ASK_AGAIN_MIN_S, again))
+
+
+def _sync(*, db: Any, registry: Any, limit: int, timeout: float | None,
+          open_printer: bool) -> tuple[dict[str, Any], bool]:
     from kiln.auth_session import resolve_api_bearer
 
     _cancel_pending()
@@ -363,15 +413,15 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
     # is sent.  push_soon checks it too, but a caller that syncs directly
     # (the tool's reply, the command, the host's dialog) lands here.
     if not _enabled():
-        return {"synced": False, "why": "switched_off"}
+        return {"synced": False, "why": "switched_off"}, False
     if not resolve_api_bearer().token:
-        return {"synced": False, "why": "signed_out"}
+        return {"synced": False, "why": "signed_out"}, False
     if db is None:
         from kiln.persistence import get_db
 
         db = get_db()
     try:
-        printers = announcements(registry)
+        printers = announcements(registry, open_printer=open_printer)
     except Exception:  # noqa: BLE001 -- a registry that cannot be read announces nothing
         logger.debug("printer repair courier: printers not announced", exc_info=True)
         printers = []
@@ -389,15 +439,17 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
             continue
         marks.append(account_mark(row, sync_id))
         sent_ids[sync_id] = row["id"]
+    held = _held(db, printers)
     body = {
         "marks": marks,
         "machines": [{k: v for k, v in p.items() if k in ("machine_code", "model", "shared_code", "controller_code",
-                                                         "kit_bed_mm", "kit_bed_source")} for p in printers],
+                                                         "kit_bed_mm", "kit_bed_source", "name_codes")}
+                     | {"needs_repair": held[p["machine_code"]]} for p in printers],
     }
     answer = _request(TOOL, "POST", SYNC_PATH, scrub(body), timeout=timeout or _WAIT_S)
     if answer.get("success") is False or answer.get("status") == "error":
         return {"synced": False, "why": "not_taken", "code": answer.get("code"),
-                "error": read_refusal(answer).words(), "owed": len(marks)}
+                "error": read_refusal(answer).words(), "owed": len(marks)}, False
     # Taken and refused (a mark the account cannot keep) both mean the
     # account has seen it; nothing is owed twice.
     for row_id in sent_ids.values():
@@ -417,8 +469,9 @@ def sync(*, db: Any = None, registry: Any = None, limit: int = MAX_ROWS,
         "withdrawn": withdrawn,
         "sizes_taken": sizes,
         "questions": questions,
+        "ask_again_s": answer.get("ask_again_s"),
         "at": time.time(),
-    }
+    }, _held(db, printers) != held
 
 
 def answer_question(question_id: str, *, same: bool, db: Any = None, registry: Any = None,

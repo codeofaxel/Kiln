@@ -6,8 +6,10 @@ One shared gate in front of all four slice doors (``slice_model``,
 ``reslice_with_overrides``, ``slice_and_print``, ``slice_and_estimate``),
 walked by one parametrised class so a door cannot quietly opt out:
 
-* an occupied plate with no ``placement`` refuses before anything is
-  sliced, naming what is there and the spots that would work;
+* an occupied plate with no ``placement`` refuses a door that goes on to
+  print before anything is sliced, naming what is there and the spots that
+  would work; a door that only makes a file slices for an empty bed and
+  says what the record holds (``test_slice_notes_the_plate.py``);
 * a named spot with an ok verdict moves the part there in a copy, slices
   the copy, sends the sliced file back for a second verdict, and the
   success result carries the verdict and says a design-mesh approval does
@@ -207,6 +209,30 @@ DOORS = [
 #: it produces is ever started onto the plate.
 ESTIMATE_DOORS = frozenset({"slice_and_estimate"})
 
+#: The doors that make a file and start nothing.  With no spot named they
+#: are not refused on the plate record: they slice for an empty bed and say
+#: what the record holds.
+FILE_ONLY_DOORS = frozenset({"slice_model", "reslice_with_overrides"})
+
+#: How the note of a door that starts nothing opens and ends.
+_NOTE_OPENS = "Kiln's record says: The last print, jar v2, is still on the plate (since "
+_NOTE_ENDS = (
+    " This file is sliced for an empty bed, and Kiln checks the bed before any print starts. "
+    "Name a spot and Kiln checks a place beside what is there instead."
+)
+
+
+def _assert_sliced_for_an_empty_bed_with_the_record_said(resp: dict, spy: Any) -> None:
+    """What a door that starts nothing does where a door that prints
+    refuses: it slices the part unplaced and says what the record holds."""
+    assert resp["success"] is True, resp
+    assert spy.called and not str(spy.call_args.args[0]).endswith("_placed.stl")
+    assert resp["plate_note"].startswith(_NOTE_OPENS) and resp["plate_note"].endswith(_NOTE_ENDS)
+    assert resp["message"].startswith(f"Sliced. {_NOTE_OPENS}"), resp["message"]
+    assert resp["plate"]["status"] == "occupied"
+    for key in ("placement", "spots", "snapshot_path", "look", "start"):
+        assert key not in resp, key
+
 
 def _assert_estimates_the_part_on_an_empty_plate(resp: dict, spy: Any) -> None:
     """What an estimate door does where a printing door refuses: it answers,
@@ -280,7 +306,8 @@ class TestEveryDoor:
         param = inspect.signature(registry()[door]).parameters.get("placement")
         assert param is not None and param.default is None
 
-    def test_an_occupied_plate_with_no_placement_refuses_before_slicing(self, door, registry, extra, tmp_path, machine, monkeypatch):
+    def test_an_occupied_plate_with_no_placement_refuses_a_door_that_prints_before_slicing(self, door, registry, extra, tmp_path, machine, monkeypatch):
+        machine._printer_model = "ender3"
         _occupy(machine)
         asked = _Bridge((_verdict(ok=False, spots=[{"at_mm": [40.0, 200.0], "clearance_mm": 30.0}]), None))
         monkeypatch.setattr(bridge, "ask", asked)
@@ -290,6 +317,10 @@ class TestEveryDoor:
             resp = _call(door, registry, extra, input_path=stl)
         if door in ESTIMATE_DOORS:
             _assert_estimates_the_part_on_an_empty_plate(resp, spy)
+            return
+        if door in FILE_ONLY_DOORS:
+            _assert_sliced_for_an_empty_bed_with_the_record_said(resp, spy)
+            assert asked.asked == [], "a door that starts nothing asks for no verdict"
             return
         assert resp["success"] is False and resp["error"]["code"] == "PLACEMENT_PLATE_OCCUPIED"
         msg = resp["error"]["message"]
@@ -311,11 +342,19 @@ class TestEveryDoor:
             pytest.skip("an estimate asks nothing of the plate")
         from .test_plate_camera import _png
 
+        machine._printer_model = "ender3"
         machine.snapshot_source = "printer"
         machine.get_snapshot = _png
         _occupy(machine)
         monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=False), None)))
         spy, _ = _fake_slice(tmp_path)
+        if door in FILE_ONLY_DOORS:
+            # No refusal, so no look: the note takes no frame from the camera.
+            machine.get_snapshot = lambda *a, **k: pytest.fail("a door that starts nothing takes no camera frame")
+            with patch("kiln.slicer.slice_file", spy):
+                resp = _call(door, registry, extra, input_path=_cube(tmp_path / "part.stl"))
+            _assert_sliced_for_an_empty_bed_with_the_record_said(resp, spy)
+            return
         with patch("kiln.slicer.slice_file", spy):
             resp = _call(door, registry, extra, input_path=_cube(tmp_path / "part.stl"))
         assert resp["success"] is False and resp["error"]["code"] == "PLACEMENT_PLATE_OCCUPIED"
@@ -1080,30 +1119,36 @@ class TestEveryCallerOfTheSlicer:
         for tool in (srv.run_quick_print, srv.run_reslice_and_print, srv.design_to_gcode_pipeline):
             assert inspect.signature(tool).parameters["placement"].default is None, tool.__name__
 
-    def test_kiln_slice_refuses_in_json_and_rich_and_exits_non_zero(self, tmp_path, machine, monkeypatch):
+    def test_kiln_slice_says_the_record_in_json_and_rich_and_places_at_a_named_spot(self, tmp_path, machine, monkeypatch):
         import json
 
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
 
+        machine._printer_model = "ender3"
         _occupy(machine)
-        monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=False, spots=[]), None)))
+        asked = _Bridge((_verdict(ok=False, spots=[]), None))
+        monkeypatch.setattr(bridge, "ask", asked)
         monkeypatch.setattr("kiln.cli.main._get_adapter_from_ctx", lambda ctx: machine)
         stl = _cube(tmp_path / "part.stl", off=(100.0, 100.0, 0.0))
-        spy, _ = _fake_slice(tmp_path)
         runner = CliRunner()
+        # The command makes a file and stops: sliced for an empty bed, the record said.
+        spy, _ = _fake_slice(tmp_path)
         with patch("kiln.slicer.slice_file", spy):
             res = runner.invoke(cli, ["slice", stl, "--printer-id", "ender3", "--json"])
-            assert res.exit_code == 1, res.output
-            data = json.loads(res.output)
-            assert data["status"] == "error" and data["error"]["code"] == "PLACEMENT_PLATE_OCCUPIED"
-            assert data["error"]["message"].startswith("The last print, jar v2, is still on the plate (since ")
+        assert res.exit_code == 0, res.output
+        data = json.loads(res.output)
+        assert data["status"] == "success"
+        _assert_sliced_for_an_empty_bed_with_the_record_said({"success": True, **data["data"]}, spy)
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy):
             res = runner.invoke(cli, ["slice", stl, "--printer-id", "ender3"])
-            assert res.exit_code == 1
-            assert "The last print, jar v2, is still on the plate" in res.output
-        assert not spy.called
+        assert res.exit_code == 0, res.output
+        assert f"Sliced. {_NOTE_OPENS}" in res.output and _NOTE_ENDS.strip() in res.output
+        assert spy.called and asked.asked == []
 
+        spy, _ = _fake_slice(tmp_path)
         monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=True), None)))
         with patch("kiln.slicer.slice_file", spy):
             res = runner.invoke(cli, ["slice", stl, "--printer-id", "ender3", "--placement", "[40, 40]", "--json"])
@@ -1151,23 +1196,32 @@ class TestEveryCallerOfTheSlicer:
 
     def test_kiln_slice_multicolor_copies_take_the_same_gate(self, tmp_path, machine, monkeypatch):
         """The multi-color path slices through its own wrapper; it is a
-        slicer entry like any other and meets the gate before it runs."""
+        slicer entry like any other and meets the gate before it runs:
+        a named spot the verdict refuses stops it, and with none named the
+        command, which starts nothing, says what the record holds."""
         import json
 
         from click.testing import CliRunner
 
         from kiln.cli.main import cli
 
+        machine._printer_model = "ender3"
         _occupy(machine)
         monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=False, spots=[]), None)))
         monkeypatch.setattr("kiln.cli.main._get_adapter_from_ctx", lambda ctx: machine)
         stl = _cube(tmp_path / "part.stl")
         spy, _ = _fake_slice(tmp_path)
+        args = ["slice", stl, "--printer-id", "ender3", "--copies", "2", "--ams-mapping", "0,1", "--json"]
         with patch("kiln.slicer.slice_multicolor_copies", spy), patch("kiln.slicer.slice_file", spy):
-            res = CliRunner().invoke(cli, ["slice", stl, "--printer-id", "ender3", "--copies", "2", "--ams-mapping", "0,1", "--json"])
+            res = CliRunner().invoke(cli, [*args, "--placement", "[100, 100]"])
         assert res.exit_code == 1, res.output
-        assert json.loads(res.output)["error"]["code"] == "PLACEMENT_PLATE_OCCUPIED"
+        assert json.loads(res.output)["error"]["code"] == "PLACEMENT_REFUSED"
         assert not spy.called
+        with patch("kiln.slicer.slice_multicolor_copies", spy), patch("kiln.slicer.slice_file", spy):
+            res = CliRunner().invoke(cli, args)
+        assert res.exit_code == 0, res.output
+        data = json.loads(res.output)["data"]
+        assert spy.called and data["plate_note"].startswith(_NOTE_OPENS) and data["plate"]["status"] == "occupied"
 
     def test_estimate_print_time_takes_the_gate_and_says_no_start(self, tmp_path, machine, monkeypatch):
         """The estimate slices too, through the shared step: an occupied plate
@@ -1239,32 +1293,60 @@ class TestEveryCallerOfTheSlicer:
         assert not spy.called
         assert inspect.signature(generate_and_print).parameters["placement"].default is None
 
-    def test_design_to_gcode_refuses_the_slice_step_in_its_errors(self, tmp_path, machine, monkeypatch):
+    def test_design_to_gcode_says_the_record_and_refuses_a_named_spot_in_its_errors(self, tmp_path, machine, monkeypatch):
         from kiln import design_reasoning
 
         _occupy(machine)
-        monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=False, spots=[]), None)))
-        spy, _ = _fake_slice(tmp_path)
+        asked = _Bridge((_verdict(ok=False, spots=[]), None))
+        monkeypatch.setattr(bridge, "ask", asked)
+        spy, gcode = _fake_slice(tmp_path)
 
         def fake_compile(_code, output_path):
             _cube(Path(output_path))
 
+        # The pipeline ends at the G-code: sliced for an empty bed, the record said.
         with patch("kiln.slicer.slice_file", spy), patch("kiln.parametric.compile_scad_code", side_effect=fake_compile):
             result = design_reasoning.design_to_gcode("a simple coaster", output_dir=str(tmp_path / "d"), material="ASA")
+        assert result.gcode_file == gcode and "slicing" in result.steps_completed, result.errors
+        said = result.to_dict()
+        assert said["plate_note"].startswith(_NOTE_OPENS) and said["plate_note"].endswith(_NOTE_ENDS)
+        assert said["plate"]["status"] == "occupied" and said["placement"] is None
+        assert not any("still on the plate" in e for e in result.errors) and asked.asked == []
+
+        # A spot the verdict refuses still stops the slice step, in its errors.
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy), patch("kiln.parametric.compile_scad_code", side_effect=fake_compile):
+            result = design_reasoning.design_to_gcode(
+                "a simple coaster", output_dir=str(tmp_path / "e"), material="ASA", placement=[100, 100],
+            )
         assert result.gcode_file == "" and "slicing" not in result.steps_completed
-        assert any(e.startswith("The last print, jar v2, is still on the plate (since ") for e in result.errors), result.errors
+        assert any(e.startswith("Kiln won't slice onto this plate there") for e in result.errors), result.errors
         assert result.to_dict()["placement"]["ok"] is False
         assert not spy.called
 
-    def test_design_rebuild_refuses_the_slice_with_the_sentence(self, tmp_path, machine, monkeypatch):
-        from kiln.design_rebuild import slice_stl
+    def test_design_rebuild_says_the_record_and_refuses_a_named_spot_with_the_sentence(self, tmp_path, machine, monkeypatch):
+        from kiln.design_rebuild import say_the_plate, slice_stl
 
         _occupy(machine)
         monkeypatch.setattr(bridge, "ask", _Bridge((_verdict(ok=False, spots=[]), None)))
         stl = _cube(tmp_path / "part.stl")
+        # A rebuild starts nothing: sliced for an empty bed, and its reply says the record once.
         spy, _ = _fake_slice(tmp_path)
-        with patch("kiln.slicer.slice_file", spy), pytest.raises(RuntimeError, match=r"^The last print, jar v2, is still on the plate"):
-            slice_stl(stl, None)
+        told: list[Any] = []
+        with patch("kiln.slicer.slice_file", spy):
+            assert slice_stl(stl, None, told=told).endswith("out.gcode")
+            assert slice_stl(stl, None, told=told).endswith("out.gcode")
+        note = told[0].plate_note
+        assert note.startswith(_NOTE_OPENS) and note.endswith(_NOTE_ENDS)
+        reply = say_the_plate({"status": "success", "message": "Design rebuilt — 2 part(s) sliced and packaged."}, told)
+        assert reply["message"] == f"Design rebuilt — 2 part(s) sliced and packaged. {note}"
+        assert reply["plate_note"] == note and reply["plate"]["status"] == "occupied"
+        assert "plate_note" not in say_the_plate({"status": "error", "error": "the slicer stopped"}, told)
+
+        # A spot the verdict refuses still stops the rebuild's slice, with the verdict's sentence.
+        spy, _ = _fake_slice(tmp_path)
+        with patch("kiln.slicer.slice_file", spy), pytest.raises(RuntimeError, match=r"^Kiln won't slice onto this plate there"):
+            slice_stl(stl, None, placement=[100, 100])
         assert not spy.called
         mark_clear(machine, "human")
         with patch("kiln.slicer.slice_file", spy):

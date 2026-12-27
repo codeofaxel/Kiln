@@ -66,10 +66,9 @@ class TestAPrinterThatNeverAnswers:
         assert "connections at once" in str(_no_answer_error())
 
     def test_the_state_read_says_connection_limit_when_kiln_holds_the_slots(self) -> None:
-        adapter = _adapter()
-        error = _no_answer_error()
+        adapter = _adapter(timeout=0.2)
         with (
-            mock.patch.object(adapter, "_ensure_mqtt", side_effect=error),
+            mock.patch("paho.mqtt.client.Client"),
             mock.patch(
                 "kiln.serve_siblings.printer_connection_holders",
                 return_value={"supported": True, "kiln_count": 4},

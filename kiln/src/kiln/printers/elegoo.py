@@ -13,7 +13,6 @@ import socket
 import threading
 import time
 import uuid
-from dataclasses import dataclass
 from typing import Any, ClassVar
 from urllib.parse import quote
 
@@ -25,7 +24,7 @@ from kiln.printers import read_back
 from kiln.printers.base import (
     CAMERA_REFUSED,
     CAMERA_UNREACHABLE,
-    CODE_DID_NOT_ANSWER,
+    CAUSE_SILENT,
     NOT_A_PICTURE,
     STALE_STATE_WARN_AGE,
     ActiveSlotReading,
@@ -44,9 +43,11 @@ from kiln.printers.base import (
     PrinterState,
     PrinterStatus,
     PrintResult,
+    ReconnectBackoff,
     StreamCapability,
     TelemetryCadence,
     UploadResult,
+    because_of,
     camera_request,
     canonical_model_key,
     nothing_sent_yet,
@@ -149,52 +150,6 @@ def _classify_flow_anomaly(cause_code: int | None) -> tuple[str, str] | None:
     return event_type, severity
 
 
-# Backoff parameters for WebSocket reconnection.
-_BACKOFF_INITIAL_DELAY: float = 1.0
-_BACKOFF_MULTIPLIER: float = 2.0
-_BACKOFF_MAX_DELAY: float = 30.0
-
-
-# ---------------------------------------------------------------------------
-# Backoff tracking
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class _BackoffState:
-    """Tracks exponential backoff for WebSocket reconnection attempts."""
-
-    attempt_count: int = 0
-    last_attempt_time: float = 0.0
-    next_retry_time: float = 0.0
-
-    def record_failure(self) -> None:
-        """Record a failed connection attempt and advance the backoff window."""
-        now = time.monotonic()
-        self.attempt_count += 1
-        self.last_attempt_time = now
-        delay = min(
-            _BACKOFF_INITIAL_DELAY * (_BACKOFF_MULTIPLIER ** (self.attempt_count - 1)),
-            _BACKOFF_MAX_DELAY,
-        )
-        self.next_retry_time = now + delay
-        logger.debug(
-            "WebSocket backoff: attempt #%d, next retry in %.1fs",
-            self.attempt_count,
-            delay,
-        )
-
-    def record_success(self) -> None:
-        """Reset backoff state after a successful connection."""
-        self.attempt_count = 0
-        self.last_attempt_time = time.monotonic()
-        self.next_retry_time = 0.0
-
-    def in_cooldown(self) -> bool:
-        """Return ``True`` if the backoff cooldown period has not yet elapsed."""
-        return time.monotonic() < self.next_retry_time
-
-
 # ---------------------------------------------------------------------------
 # Temporary HTTP file server for uploads
 # ---------------------------------------------------------------------------
@@ -292,7 +247,7 @@ class ElegooAdapter(PrinterAdapter):
         self._pending_lock = threading.Lock()
 
         # Exponential backoff for reconnection attempts.
-        self._backoff = _BackoffState()
+        self._backoff = ReconnectBackoff()
 
         # Idle-release bookkeeping (PrinterAdapter)
         self._init_idle_release()
@@ -386,11 +341,10 @@ class ElegooAdapter(PrinterAdapter):
                 return self._ws
 
         if self._backoff.in_cooldown():
-            raise PrinterError(
+            raise self._backoff.why(
                 f"WebSocket reconnection to {self._host} is in backoff cooldown "
                 f"(attempt #{self._backoff.attempt_count}, "
-                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)",
-                code=CODE_DID_NOT_ANSWER,
+                f"retry in {self._backoff.next_retry_time - time.monotonic():.1f}s)"
             )
 
         try:
@@ -432,8 +386,7 @@ class ElegooAdapter(PrinterAdapter):
 
                 return ws
             except Exception as exc:
-                self._backoff.record_failure()
-                raise PrinterError(
+                failed = PrinterError(
                     f"Kiln couldn't reach the printer at {self._host}:{_WS_PORT}: {_plain_words.said(exc)}\n"
                     "  Checklist:\n"
                     "  1) Printer is powered on and on the same network\n"
@@ -441,7 +394,9 @@ class ElegooAdapter(PrinterAdapter):
                     "  3) Printer firmware supports SDCP (Centauri Carbon)\n"
                     f"  Try: {kiln_command('verify')}",
                     cause=exc,
-                ) from exc
+                )
+                self._backoff.record_failure(self._settled(failed))
+                raise failed from exc
 
     def _ws_listener(self) -> None:
         """Background thread that receives WebSocket messages."""
@@ -454,8 +409,10 @@ class ElegooAdapter(PrinterAdapter):
                 ws.settimeout(1.0)
                 try:
                     raw = ws.recv()
-                except Exception:
-                    # Timeout or connection lost — check stop event and retry.
+                except Exception as exc:
+                    # Nothing said within the second is a timeout; anything else is the end of this connection.
+                    if type(exc).__name__ != "WebSocketTimeoutException" and not isinstance(exc, TimeoutError):
+                        self._mark_dropped(ws)
                     if not self._connected:
                         break
                     continue
@@ -475,6 +432,12 @@ class ElegooAdapter(PrinterAdapter):
                 with self._ws_lock:
                     self._connected = False
                 break
+
+    def _mark_dropped(self, ws: Any) -> None:
+        """Record that the connection *ws* was has ended, so the next read or command opens another."""
+        with self._ws_lock:
+            if self._ws is ws:
+                self._connected = False
 
     def _handle_message(self, msg: dict[str, Any]) -> None:
         """Process an incoming SDCP message."""
@@ -576,6 +539,7 @@ class ElegooAdapter(PrinterAdapter):
         except Exception as exc:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
+            self._mark_dropped(ws)
             raise PrinterError(
                 f"Kiln couldn't send the command {cmd} to the printer: {_plain_words.said(exc)}.",
                 cause=exc,
@@ -634,18 +598,25 @@ class ElegooAdapter(PrinterAdapter):
             return None
         return max(0.0, time.monotonic() - self._print_state_time)
 
+    def read_facts(self) -> dict[str, Any]:
+        """Where Kiln reads this printer: its status connection's own port."""
+        return {**super().read_facts(), "port": _WS_PORT}
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         if self._backoff.in_cooldown():
             with self._state_lock:
                 age = time.monotonic() - self._last_state_time
-                if self._last_status and age < self._cadence.stale_after_seconds():
+                if (
+                    self._last_status and age < self._cadence.stale_after_seconds()
+                    and not self._backoff.failed_since(self._last_state_time)
+                ):
                     return self._build_state_from_cache(
                         dict(self._last_status),
                         age=self._print_state_age_locked(),
                         stale_after=self._cadence.stale_after_seconds(),
                     )
-            return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            return self._unreachable(self._backoff.why("WebSocket reconnection is in backoff cooldown"))
 
         try:
             self._ensure_ws()
@@ -653,17 +624,26 @@ class ElegooAdapter(PrinterAdapter):
             self._send_command(_CMD_STATUS_REQUEST)
             # Brief wait for push update.
             time.sleep(min(1.0, self._timeout / 4))
-        except PrinterError:
-            return PrinterState(connected=False, state=PrinterStatus.OFFLINE)
+            self._wait_to_be_told()
+        except PrinterError as exc:
+            return self._unreachable(exc)
 
         with self._state_lock:
-            if not self._last_status:
-                return PrinterState(connected=True, state=PrinterStatus.IDLE)
-            return self._build_state_from_cache(
-                dict(self._last_status),
-                age=self._print_state_age_locked(),
-                stale_after=self._cadence.stale_after_seconds(),
-            )
+            if self._last_status:
+                return self._build_state_from_cache(
+                    dict(self._last_status),
+                    age=self._print_state_age_locked(),
+                    stale_after=self._cadence.stale_after_seconds(),
+                )
+        return self._unreachable(because_of(PrinterError("The printer has sent no status."), CAUSE_SILENT))
+
+    def _wait_to_be_told(self) -> None:
+        """Give a printer Kiln has only just connected to time to say how it is, once."""
+        for _ in range(int(min(5.0, self._timeout) * 10)):
+            with self._state_lock:
+                if self._last_status:
+                    return
+            time.sleep(0.1)
 
     def _build_state_from_cache(
         self,
@@ -673,17 +653,11 @@ class ElegooAdapter(PrinterAdapter):
         stale_after: float | None = None,
     ) -> PrinterState:
         """Convert cached SDCP status to :class:`PrinterState`."""
-        print_status = status.get("CurrentStatus", status.get("Status", 0))
+        print_status = status.get("CurrentStatus", status.get("Status"))
         # SDCP V3 (e.g. Centauri Carbon) returns CurrentStatus as a list.
         if isinstance(print_status, list):
-            print_status = print_status[0] if print_status else 0
-        if isinstance(print_status, str):
-            try:
-                print_status = int(print_status)
-            except (ValueError, TypeError):
-                print_status = 0
-
-        mapped = _PRINT_STATUS_MAP.get(print_status, PrinterStatus.UNKNOWN)
+            print_status = print_status[0] if print_status else None
+        mapped = _PRINT_STATUS_MAP.get(_safe_int(print_status), PrinterStatus.UNKNOWN)
 
         # Extract temperatures — SDCP uses various field names.
         tool_actual = _safe_float(status.get("TempOfNozzle", status.get("NozzleTemp")))
@@ -1143,18 +1117,33 @@ class ElegooAdapter(PrinterAdapter):
 
         return PrintResult(success=True, message="Print resumed.")
 
-    def emergency_stop(self) -> PrintResult:
-        """Perform emergency stop."""
-        with contextlib.suppress(PrinterError):
-            self._send_command(_CMD_CANCEL_PRINT)
+    #: How long the printer is given to answer a cancel sent as an emergency stop.
+    _STOP_WAIT_S: ClassVar[float] = 5.0
 
-        # Attempt G-code emergency stop as well.
+    def emergency_stop(self) -> PrintResult:
+        """Cancel the print, then send ``M112``.
+
+        The stop is confirmed only when the cancel was sent, answered and
+        taken, whatever happened to ``M112``."""
+        refused: PrinterError | None = None
+        try:
+            self._send_command_checked(_CMD_CANCEL_PRINT, timeout=self._STOP_WAIT_S)
+        except PrinterError as exc:
+            refused = exc
         with contextlib.suppress(PrinterError):
             self.send_gcode(["M112"])
-
+        if refused is not None:
+            logger.warning("Elegoo emergency stop not confirmed: %s", refused)
+            return PrintResult(
+                success=False,
+                message=(
+                    "Kiln could not confirm the emergency stop: the printer did not take the cancel. Stop it at "
+                    "the machine now, with its own screen or its power switch."
+                ),
+            )
         return PrintResult(
             success=True,
-            message="Emergency stop triggered (cancel + M112 sent).",
+            message="Emergency stop triggered: the printer took the cancel, and M112 was sent after it.",
         )
 
     # ------------------------------------------------------------------

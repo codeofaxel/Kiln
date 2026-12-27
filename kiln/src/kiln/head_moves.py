@@ -370,10 +370,12 @@ def _ended_reader(adapter: Any) -> Callable[[], bool]:
         if now - last["at"] >= END_STATE_EVERY_S:
             last["at"] = now
             try:
+                from kiln.printers.base import NO_WORD_STATES
                 from kiln.printers.engagement import internal_read
 
                 with internal_read():
-                    last["over"] = not _printing(adapter.get_state())
+                    state = adapter.get_state()
+                last["over"] = not _printing(state) and getattr(state, "state", None) not in NO_WORD_STATES
             except Exception:  # noqa: BLE001 -- an unread state is not an ended print
                 last["over"] = False
         return bool(last["over"])

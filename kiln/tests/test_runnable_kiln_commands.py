@@ -152,7 +152,6 @@ ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
 #: is right as it is: the sentence goes on with the rest, or names the command
 #: and says what to give it.
 GOES_ON: dict[tuple[str, str], str] = {
-    ("printers/prusalink.py", "auth"): "the sentence goes on with --type and --api-key",
     ("cli/history_commands.py", "pr propose"): "the line goes on with the branch and --title",
     ("camera_find.py", "auth"): "names the command that takes --camera-stream-url",
     ("cli/main.py", "auth"): "names the command to give the address just read off the printer's screen",

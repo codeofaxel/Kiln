@@ -213,9 +213,11 @@ def unknown_status(source: str, why: str) -> MultiMaterialStatus:
     )
 
 
-def multi_material_status(adapter: Any) -> MultiMaterialStatus:
-    """Ask *adapter* what it has."""
-    probe = getattr(adapter, "get_multi_material_status", None)
+def multi_material_status(adapter: Any, *, ask: bool = True) -> MultiMaterialStatus:
+    """Ask *adapter* what it has; with *ask* off, what it last reported, with
+    nothing sent to a printer that reports by itself."""
+    asking = getattr(adapter, "get_multi_material_status", None)
+    probe = asking if ask else getattr(adapter, "filament_unit_as_reported", asking)
     status: MultiMaterialStatus | None = None
     if callable(probe):
         try:
@@ -229,7 +231,8 @@ def multi_material_status(adapter: Any) -> MultiMaterialStatus:
             )
     if not isinstance(status, MultiMaterialStatus):
         status = _legacy_ams_status(adapter)
-    _record_seen(status)
+    if ask:
+        _record_seen(status)
     return status
 
 

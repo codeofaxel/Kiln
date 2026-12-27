@@ -79,7 +79,19 @@ class PrinterBackend:
     #: What to switch on in the printer before Kiln can connect, in a
     #: person's words, in order.
     first: tuple[str, ...] = ()
+    #: The rest of the advice for a turned-down credential, after "save it in
+    #: Kiln again": how to get a new one, and what not to change.
+    if_turned_down_again: str = ""
+    #: The whole advice for a printer of this type with no connection free,
+    #: when it is not about how many connections the printer takes.
+    when_full: str = ""
+    #: What else, closed, gives Kiln a connection to a printer of this type.
+    frees_a_connection: str = ""
 
+
+#: What a person gives up with LAN Only Mode and Developer Mode on, said
+#: wherever Kiln names switching them on as a step.
+BAMBU_SWITCHES_COST = "With them on, Bambu Handy and Bambu's cloud stop working with this printer."
 
 #: Moonraker's own login, which Creality and plain Klipper printers share.
 #: Moonraker always checks it, and lets in the computers on its trusted list
@@ -134,10 +146,14 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
         ),
         first=(
             "On the page that shows the access code, turn on LAN Only Mode, then Developer Mode. "
-            "Without them Kiln can read the printer's status but cannot start or "
-            "control a print; with them, Bambu Handy and Bambu's cloud stop "
-            "working with this printer.",
+            "Without them Kiln cannot start or control a print, and can at most "
+            f"read the printer's status. {BAMBU_SWITCHES_COST}",
         ),
+        if_turned_down_again=(
+            "If that one is turned down too, choose the refresh icon beside it for a new code, and save "
+            "that one. Leave LAN Only Mode and Developer Mode as they are."
+        ),
+        frees_a_connection="closing Bambu Studio or the Handy app frees a slot too",
     ),
     PrinterBackend(
         "creality",
@@ -199,6 +215,10 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
                 "only needed if one was set with M551 in config.g",
                 required=False,
             ),
+        ),
+        when_full=(
+            "The Duet board is powered on and answering, but it has no session free for Kiln. Close an open "
+            "Duet Web Control tab, or wait for an idle session to end, then try again."
         ),
     ),
     PrinterBackend("usb", "Direct USB", networked=False),
@@ -381,3 +401,55 @@ def need_where(slug: str, key: str) -> str:
         if need.key == key:
             return need.where
     raise KeyError(f"{slug} has no connection need {key!r}")
+
+
+#: The keys a printer's credential is saved under.
+CREDENTIAL_KEYS: tuple[str, ...] = ("access_code", "api_key")
+
+
+def credential_need(slug: str) -> ConnectionNeed | None:
+    """The code, key or password a printer of type *slug* asks for, or
+    ``None`` for a type that has none and for one Kiln does not drive."""
+    backend = backend_for(slug)
+    return next((need for need in backend.needs if need.key in CREDENTIAL_KEYS), None) if backend else None
+
+
+def turned_down_step(slug: str) -> str:
+    """What a person does after a printer of type *slug* turned down the
+    code, key or password Kiln has saved, said by every door that meets it."""
+    backend, need = backend_for(slug), credential_need(slug)
+    if backend is None or need is None:
+        return "Save the current one in Kiln, then try again."
+    if backend.if_turned_down_again:
+        # Its place reads "on the printer's screen, ...", so it follows "Read the code".
+        return f"Read the code {need.where}, and save it in Kiln again. {backend.if_turned_down_again}"
+    return f"The {need.name} is {need.where}. Save the current one in Kiln, then try again."
+
+
+def refused_credential_advice(slug: str) -> str:
+    """Why a printer of type *slug* cannot be read when it turned down Kiln's
+    saved credential, and what to do: the one place these words are."""
+    need = credential_need(slug)
+    if need is None:
+        what = "access code, key or password"
+    else:
+        what = "access code" if need.key == "access_code" else need.name
+        if not need.required:
+            # A printer may be set up without one, so there may be none to be wrong.
+            return (
+                f"The printer answered and turned Kiln down: the {what} Kiln has saved for it is wrong, or "
+                f"Kiln has none. {turned_down_step(slug)}"
+            )
+    return f"The printer answered and turned down the {what} Kiln has saved. {turned_down_step(slug)}"
+
+
+def takes_commands_only_with_both_switches() -> str:
+    """What a person is told, after what was turned down, when a Bambu takes
+    the sign-in and turns down what Kiln asks of it: what it needs, what
+    that costs, and the step for a printer that has both switches on."""
+    return (
+        "It takes prints and controls from Kiln only with LAN Only Mode and Developer Mode both on; with "
+        "either one off, Kiln can't start, stop or change anything on it. Both are on the page that shows "
+        f"the access code, {need_where('bambu', 'access_code')}. {BAMBU_SWITCHES_COST} If both are on "
+        "already, which can happen after the printer restarts, switch them off and on again, then try again."
+    )

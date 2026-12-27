@@ -43,6 +43,7 @@ from kiln.printers.base import (
     StatedFilament,
     UploadResult,
     answered_with,
+    error_words,
     head_of,
     may_send_again,
     not_sent_again,
@@ -52,6 +53,7 @@ from kiln.printers.base import (
 )
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.quoted_text import fence
+from kiln.spool_said import from_prusa_material
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +158,20 @@ _FILAMENT_HINT_SUPPRESSORS: tuple[str, ...] = (
     "user-paused",
     "front panel",
 )
+
+
+_CLEARED_AT_THE_PRINTER = "Once that is done, clear it on the printer's own screen."
+
+
+def _said_about_it(printer: Any) -> str:
+    """What the printer says about its state, from the ``printer`` half of its
+    status; ``""`` when it says nothing."""
+    said: list[str] = []
+    for key in ("message", "status_printer", "error", "warning"):
+        raw = printer.get(key) if isinstance(printer, dict) else None
+        parts = [raw.get(name) for name in ("message", "text", "description")] if isinstance(raw, dict) else [raw]
+        said += [part for part in parts if isinstance(part, str) and part]
+    return " | ".join(said)
 
 
 def _classify_flow_anomaly(
@@ -351,6 +367,7 @@ class PrusaLinkAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Prusa Link HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("PrusaLink reports X and Y only while the head is still, and no extruder, so a "
@@ -447,6 +464,12 @@ class PrusaLinkAdapter(PrinterAdapter):
         return isinstance(cameras, list) and any(
             isinstance(camera, dict) and camera.get("connected") is True for camera in cameras
         )
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        self._printer_info_retry_at = 0.0
 
     def get_printer_info(self) -> PrinterInfo | None:
         """The printer's self-reported model, for telemetry and display."""
@@ -861,20 +884,30 @@ class PrusaLinkAdapter(PrinterAdapter):
             raise PrinterError(f"Kiln couldn't read the printer's info: {_plain_words.said(exc)}.") from exc
         return from_prusa_info(info)
 
+    def spool_on_the_feed(self) -> dict[str, Any] | None:
+        """The plastic a printer that prints one filament says is loaded; it names no color."""
+        from kiln.printer_feeds import printer_feeds
+
+        feeds = printer_feeds(self.declared_printer_model())
+        if feeds.count != 1 or feeds.most is not None:
+            return None
+        try:
+            return from_prusa_material(_safe_get(self._get_json("/api/printer"), "telemetry", "material", default=None))
+        except Exception:  # noqa: BLE001 -- a printer that does not say has none
+            logger.debug("loaded plastic not read", exc_info=True)
+            return None
+
     def get_state(self) -> PrinterState:
         """Retrieve the current printer state and temperatures."""
         try:
             data = self._get_json("/api/v1/status")
         except PrinterError as exc:
             if exc.cause and isinstance(exc.cause, (ReqConnectionError, Timeout)):
-                return PrinterState(
-                    connected=False,
-                    state=PrinterStatus.OFFLINE,
-                )
+                return self._unreachable(exc)
             raise
 
         printer = _safe_get(data, "printer", default={})
-        state_str = printer.get("state", "IDLE") if isinstance(printer, dict) else "IDLE"
+        state_str = str(printer.get("state") or "") if isinstance(printer, dict) else ""
         mapped_status = _STATE_MAP.get(state_str, PrinterStatus.UNKNOWN)
         job_result = _JOB_RESULT_MAP.get(state_str)
         job = _safe_get(data, "job", default={})
@@ -904,6 +937,7 @@ class PrusaLinkAdapter(PrinterAdapter):
             bed_temp_target=bed_target,
             chamber_temp_actual=chamber_actual,
             chamber_temp_target=chamber_target,
+            **(error_words(_said_about_it(printer), then=_CLEARED_AT_THE_PRINTER) if state_str == "ERROR" else {}),
         )
 
     # ------------------------------------------------------------------
@@ -927,20 +961,7 @@ class PrusaLinkAdapter(PrinterAdapter):
         if prior_upper in _ANOMALY_STATES:
             return
 
-        message_parts: list[str] = []
-        if isinstance(printer, dict):
-            for key in ("message", "status_printer", "error", "warning"):
-                raw = printer.get(key)
-                if isinstance(raw, str):
-                    message_parts.append(raw)
-                elif isinstance(raw, dict):
-                    for sub_key in ("message", "text", "description"):
-                        sub = raw.get(sub_key)
-                        if isinstance(sub, str):
-                            message_parts.append(sub)
-        message = " | ".join(part for part in message_parts if part)
-
-        classification = _classify_flow_anomaly(current_upper, message)
+        classification = _classify_flow_anomaly(current_upper, _said_about_it(printer))
         if classification is None:
             return
 

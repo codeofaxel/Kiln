@@ -25,6 +25,16 @@ def slice_overrides_for_adapter(adapter: Any) -> dict[str, str]:
     return dict(BAMBU_SLICE_OVERRIDES) if adapter_wraps_gcode(adapter) else {}
 
 
+def never_sent_raw(exc: BaseException) -> bool:
+    """Whether *exc* refuses a print there is no file for, so its raw G-code
+    is not sent in its place: the printer could not start that either.  The
+    refusal says why, and ``exc.code`` is the door's error code."""
+    from kiln.maker_slicer import PlateRefused
+    from kiln.printers.bambu_3mf import MultiNozzlePackageError, NoOwnSequenceError, NoPrinterModelError
+
+    return isinstance(exc, (MultiNozzlePackageError, NoOwnSequenceError, NoPrinterModelError, PlateRefused))
+
+
 def _complete_raw_gcode(
     adapter: Any, gcode_path: str, stl_paths: list[str] | None,
 ) -> None:
@@ -60,7 +70,10 @@ def prepare_upload_for_adapter(
     quiet_start: dict[str, Any] | None = None,
     lift_floor_mm: float | None = None,
 ) -> tuple[str, bool]:
-    """``(upload_path, wrapped)`` — the file to upload for this adapter."""
+    """``(upload_path, wrapped)`` — the file to upload for this adapter.
+
+    A print there is no file for raises its refusal (:func:`never_sent_raw`).
+    """
     if not adapter_wraps_gcode(adapter) or not gcode_path.lower().endswith(".gcode"):
         if quiet_start is not None:
             msg = "the quiet start needs a printer whose files Kiln wraps; this one starts raw G-code"
@@ -78,17 +91,10 @@ def prepare_upload_for_adapter(
         kwargs["quiet_start"] = quiet_start
     if lift_floor_mm is not None:
         kwargs["lift_floor_mm"] = float(lift_floor_mm)
-    from kiln.maker_slicer import PlateRefused
-    from kiln.printers.bambu_3mf import MultiNozzlePackageError
-
     try:
         wrapped = adapter.wrap_gcode_as_3mf(gcode_path, **kwargs)
-    except (MultiNozzlePackageError, PlateRefused):
-        # A file sliced for more than one nozzle has no raw form the
-        # printer can start either.
-        raise
-    except Exception:  # noqa: BLE001 — never lose the upload to the wrap
-        if quiet_start is not None or lift_floor_mm is not None:
+    except Exception as exc:  # noqa: BLE001 — never lose the upload to the wrap
+        if never_sent_raw(exc) or quiet_start is not None or lift_floor_mm is not None:
             raise
         logger.warning("Bambu 3MF wrapping failed, uploading raw gcode", exc_info=True)
         return gcode_path, False

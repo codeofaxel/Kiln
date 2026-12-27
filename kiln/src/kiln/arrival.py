@@ -135,6 +135,23 @@ def _identity(file_path: str) -> str | None:
     return None if digest.startswith("NO_FILE:") else digest
 
 
+def _write(note: str, body: dict[str, Any]) -> str | None:
+    """Write *body* at *note*, whole or not at all, and never through a link.
+    Its path, or ``None`` when a link stands there."""
+    if os.path.islink(note):
+        return None
+    tmp = f"{note}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(body, fh, indent=2)
+        os.replace(tmp, note)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return note
+
+
 def record(file_path: str, arrival: Arrival) -> str | None:
     """Write the note for *file_path*.  Returns its path, or ``None`` when it
     could not be written (no such file, a read-only folder).  Never raises:
@@ -149,10 +166,7 @@ def record(file_path: str, arrival: Arrival) -> str | None:
         for kept in ("pose", "goal") if held else ():
             if isinstance(held.get(kept), dict):
                 body[kept] = held[kept]
-        # A note cut short by a crash fails to parse, and reads as no note.
-        with open(note, "w", encoding="utf-8") as fh:
-            json.dump(body, fh, indent=2)
-        return note
+        return _write(note, body)
     except Exception:  # noqa: BLE001 — a download is never lost for its note
         logger.debug("arrival note not written for %s", file_path, exc_info=True)
         return None
@@ -215,10 +229,7 @@ def record_pose(file_path: str, pose: dict[str, Any]) -> str | None:
             return None
         body = _body(file_path) or {"schema": SCHEMA_VERSION, "file": identity}
         body["pose"] = dict(pose)
-        note = note_path_for(file_path)
-        with open(note, "w", encoding="utf-8") as fh:
-            json.dump(body, fh, indent=2)
-        return note
+        return _write(note_path_for(file_path), body)
     except Exception:  # noqa: BLE001 -- a part stands without its note
         logger.debug("pose note not written for %s", file_path, exc_info=True)
         return None
@@ -249,8 +260,7 @@ def note_goal(file_path: str, brief_id: str, *, made_here: bool = False) -> None
         if not body or not brief_id:
             return
         body["goal"] = {"brief_id": str(brief_id)}
-        with open(note_path_for(file_path), "w", encoding="utf-8") as fh:
-            json.dump(body, fh, indent=2)
+        _write(note_path_for(file_path), body)
     except Exception:  # noqa: BLE001 -- a part stands without its note
         logger.debug("goal not noted for %s", file_path, exc_info=True)
 
@@ -291,10 +301,7 @@ class Held:
                 body["arrival"] = {**body["arrival"], "real_size": True}
             body["schema"] = SCHEMA_VERSION
             body["file"] = identity
-            note = note_path_for(to_path)
-            with open(note, "w", encoding="utf-8") as fh:
-                json.dump(body, fh, indent=2)
-            return note
+            return _write(note_path_for(to_path), body)
         except Exception:  # noqa: BLE001 -- a resized model stands without its note
             logger.debug("arrival note not carried to %s", to_path, exc_info=True)
             return None

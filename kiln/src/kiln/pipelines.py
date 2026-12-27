@@ -690,7 +690,8 @@ def _slice_step(
     result, err, info = _placed_slice(
         model_path, effective_printer_id=effective_pid, printer_name=printer_name,
         placement=placement, profile_path=profile, adapter=adapter,
-        copies=copies, spacing_mm=spacing_mm, **slice_kwargs,
+        # Every pipeline goes on to send and start what it slices.
+        copies=copies, spacing_mm=spacing_mm, starts_nothing=False, **slice_kwargs,
     )
     if err is not None:
         return _refused_step("slice", err, step_start), None
@@ -1860,6 +1861,16 @@ def calibrate(
                     "the bed carries a print. Calibrate only on a clear plate."
                 ),
                 steps=steps,
+                total_duration_seconds=time.time() - start,
+            )
+        from kiln.gcode import calibration_refusal, print_in_flight
+
+        if print_in_flight(adapter) == "unread" and (refused := calibration_refusal(adapter)) is not None:
+            steps.append(PipelineStep(
+                name="connect", success=False, message=refused, duration_seconds=time.time() - step_start,
+            ))
+            return PipelineResult(
+                pipeline="calibrate", success=False, message=refused, steps=steps,
                 total_duration_seconds=time.time() - start,
             )
     except Exception as exc:

@@ -248,6 +248,7 @@ def level_bed(
     command that could not be sent raises: that is the caller's failure.
     """
     from kiln import _pro_leveling_bridge as bridge
+    from kiln.gcode import print_in_flight, unread_refusal
 
     owner = " ".join((command or "").split())
     busy = _plate_occupied(adapter)
@@ -258,6 +259,11 @@ def level_bed(
                 f"Kiln did not level the bed: the printer is {busy} and the plate carries "
                 "a print. Nothing was sent. Level after the job finishes and the plate is clear."
             ),
+        )
+    if print_in_flight(adapter) == "unread":
+        return BedLevelOutcome(
+            verdict=NOT_LEVELED,
+            message=unread_refusal("level the bed: leveling drives the nozzle down to the plate"),
         )
 
     kind = _adapter_kind(adapter)

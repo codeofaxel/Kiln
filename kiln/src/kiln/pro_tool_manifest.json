@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-23T04:19:59.544660+00:00",
+  "generated": "2026-12-24T16:10:00.906165+00:00",
   "tool_count": 422,
   "categories": {
     "product_generators": {
@@ -30094,7 +30094,11 @@
       "kept": "{change} \u2014 kept as version {version} of your design \u201c{name}\u201d, after version {parent}.",
       "unchanged": "The edit left the file exactly as it was, so there is no new version to keep.",
       "not_saved": "Kiln could not save this edit to your history just now; the edited file is below.",
-      "ambiguous": "This part matches saved versions in more than one of your designs ({matches}), so Kiln did not add this edit to any of their histories rather than guess. Say which design it belongs to, and keep it there."
+      "ambiguous": "This part matches saved versions in more than one of your designs ({matches}), so Kiln did not add this edit to any of their histories rather than guess. Say which design it belongs to, and keep it there.",
+      "already": "This is already version {version} of \u201c{name}\u201d.",
+      "no_model": "I can't keep this file as a version of \u201c{name}\u201d. Give me the model itself, as an STL, 3MF or OBJ, and I will.",
+      "not_kept": "I couldn't keep this as a version of \u201c{name}\u201d just now. Say \u201csave it\u201d to try again.",
+      "came_back": "It was archived, and is back with your other designs."
     }
   }
 }

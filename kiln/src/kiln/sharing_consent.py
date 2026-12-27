@@ -25,7 +25,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 TELEMETRY_ENV = "KILN_TELEMETRY"
@@ -50,12 +52,34 @@ def _read() -> dict:
 def _write(data: dict) -> None:
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     # The person's own answers, and their teams' keys: readable by them alone.
-    with contextlib.suppress(OSError):
-        os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2))
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def keep(change: Callable[[dict], None]) -> None:
+    """Have *change* change what is kept here, and write it, with no other
+    writer in between: what one writer keeps is never undone by another that
+    read the file a moment earlier, in this process or in another."""
+    from kiln.file_lock import DEFAULT_WINDOWS_WAIT_S, exclusive_file_lock
+
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        with exclusive_file_lock(fd, timeout=DEFAULT_WINDOWS_WAIT_S):
+            data = _read()
+            change(data)
+            _write(data)
+    finally:
+        os.close(fd)
 
 
 def stored_answer() -> bool | None:
@@ -65,9 +89,7 @@ def stored_answer() -> bool | None:
 
 
 def record_answer(share: bool, *, via: str) -> None:
-    data = _read()
-    data.update({"share": bool(share), "answered_at": time.time(), "via": via})
-    _write(data)
+    keep(lambda data: data.update({"share": bool(share), "answered_at": time.time(), "via": via}))
 
 
 def setting(env: str) -> str:
@@ -96,9 +118,7 @@ def was_asked() -> bool:
 
 
 def mark_asked() -> None:
-    data = _read()
-    data["asked_at"] = time.time()
-    _write(data)
+    keep(lambda data: data.update({"asked_at": time.time()}))
 
 
 def routines_answer() -> bool | None:
@@ -109,9 +129,7 @@ def routines_answer() -> bool | None:
 
 
 def record_routines_answer(share: bool, *, via: str) -> None:
-    data = _read()
-    data.update({"routines": bool(share), "routines_answered_at": time.time(), "routines_via": via})
-    _write(data)
+    keep(lambda data: data.update({"routines": bool(share), "routines_answered_at": time.time(), "routines_via": via}))
 
 
 def routines_asked() -> bool:
@@ -119,6 +137,4 @@ def routines_asked() -> bool:
 
 
 def mark_routines_asked() -> None:
-    data = _read()
-    data["routines_asked_at"] = time.time()
-    _write(data)
+    keep(lambda data: data.update({"routines_asked_at": time.time()}))

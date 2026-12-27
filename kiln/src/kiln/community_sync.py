@@ -5,10 +5,10 @@ Anonymous sharing of print outcomes to build collective intelligence.
 ``KILN_COMMUNITY_OPT_IN=false`` (or ``0`` / ``no`` / ``off``) in their
 environment; any other value (or unset) keeps sharing on.
 
-A shared print result is the printer model, the material, the nozzle size
-and how the print went (:data:`SHARED_PRINT_FIELDS`).  Nothing about the
-part: no signature of its shape, no settings, no file paths, no user IDs,
-no PII.
+A shared print result is the printer model, the material, the nozzle size,
+how the print went and who said so (:data:`SHARED_PRINT_FIELDS`).  Nothing
+about the part: no signature of its shape, no settings, no file paths, no
+user IDs, no PII.
 
 Two directions, and they do NOT use the same door:
 
@@ -65,8 +65,8 @@ def community_sharing_enabled() -> bool:
     learning loop.
 
     Default is ON: the data shared is printer model + material + nozzle
-    size + outcome + failure_mode, with no file paths, no user
-    identifiers, and no PII.
+    size + outcome + who said so + failure_mode, with no file paths, no
+    user identifiers, and no PII.
 
     Users who want to disable sharing can set
     ``KILN_COMMUNITY_OPT_IN=false`` (or ``0``, ``no``, ``off``) in their
@@ -137,13 +137,17 @@ def network_sends_suppressed() -> bool:
 _REFUSED_STATUSES = frozenset({400, 409, 413, 422})
 
 
-def send_contribution(kind: str, record: dict[str, Any], send_id: str | None = None):
+def send_contribution(
+    kind: str, record: dict[str, Any], send_id: str | None = None, *, revision: int | None = None,
+):
     """Hand one anonymous contribution to the Kiln API.
 
     :param kind: ``"print"`` or ``"recovery"`` -- which pool it joins.
     :param record: the anonymized fields, exactly as the pool stores them.
     :param send_id: random per-contribution token; a replay with the same
         token is stored once.  It names the contribution, never the sender.
+    :param revision: for a print, which word about it this is, from 1.  A
+        higher one replaces what the pool holds under the same token.
     :returns: ``True`` when the server took it, ``False`` when it refused
         this record, or :data:`kiln.community_outbox.DEFERRED` (falsy) when
         it should simply be sent again later.  Never raises.
@@ -165,6 +169,8 @@ def send_contribution(kind: str, record: dict[str, Any], send_id: str | None = N
     envelope: dict[str, Any] = {"kind": kind, "record": record}
     if send_id:
         envelope["send_id"] = send_id
+    if revision is not None:
+        envelope["revision"] = revision
     from kiln.api_device import client_headers
 
     headers = client_headers({"Content-Type": "application/json", "Accept": "application/json"})
@@ -194,7 +200,9 @@ def sync_community_print(record: dict[str, Any], send_id: str | None = None):
     """Send a single community print record to the shared pool.
 
     :param record: The print result; only the fields in
-        :data:`SHARED_PRINT_FIELDS` are sent (:func:`shared_print_record`).
+        :data:`SHARED_PRINT_FIELDS` are sent (:func:`shared_print_record`),
+        and beside them its ``revision`` when the record says who settled
+        how the print went.
     :param send_id: Optional random, per-contribution idempotency token (set
         by the durable outbox), so a crash-replayed row is stored once.  It
         is random per contribution (not a user/install identifier), so it
@@ -209,11 +217,14 @@ def sync_community_print(record: dict[str, Any], send_id: str | None = None):
     if network_sends_suppressed():
         _logger.debug("Community sync refused — test/CI runner (wire guard)")
         return False
-    return send_contribution("print", shared_print_record(record), send_id)
+    shared = shared_print_record(record)
+    revision = record.get("revision") if "determined_by" in shared or shared.get("outcome") == TAKEN_BACK else None
+    return send_contribution("print", shared, send_id, revision=revision)
 
 
 #: Everything a shared print result may carry: which kind of printer, which
-#: material, which nozzle size, and how it went.  Nothing about the part.
+#: material, which nozzle size, how it went and who said so.  Nothing about
+#: the part.
 SHARED_PRINT_FIELDS: tuple[str, ...] = (
     "printer_model",
     "material",
@@ -222,7 +233,11 @@ SHARED_PRINT_FIELDS: tuple[str, ...] = (
     "quality_grade",
     "failure_mode",
     "print_error",
+    "determined_by",
 )
+
+#: The outcome that takes back what was shared about a print.
+TAKEN_BACK = "unknown"
 
 
 #: A printer model or a material as it is shared: a short name, a few words
@@ -232,7 +247,7 @@ _SHARED_NAME_MAX = 40
 #: A failure is shared as one lowercase word, never a description.
 _SHARED_WORD = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _SHARED_GRADE = re.compile(r"^[A-F][+-]?$")
-_SHARED_OUTCOMES = frozenset({"success", "failed", "partial"})
+_SHARED_OUTCOMES = frozenset({"success", "failed", "partial", TAKEN_BACK})
 
 
 def _shared_value(name: str, value: Any) -> Any:
@@ -250,6 +265,10 @@ def _shared_value(name: str, value: Any) -> Any:
     elif name == "print_error":
         # 0 is a printer saying it has no fault to name, not a fault.
         ok = isinstance(value, int) and not isinstance(value, bool) and value > 0
+    elif name == "determined_by":
+        from kiln.persistence import KilnDB
+
+        ok = isinstance(value, str) and value in KilnDB.VALID_DETERMINED_BY
     else:
         ok = False
     return value if ok else None
