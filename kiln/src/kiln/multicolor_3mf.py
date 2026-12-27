@@ -2554,12 +2554,20 @@ def stated_slot_colors(input_path: str) -> list[str | None]:
 _PLATE_GCODE_RE = re.compile(r"metadata/plate_\d+\.gcode", re.IGNORECASE)
 
 
+#: What is said of a file nobody sliced that numbers its parts by filament
+#: and has no color for them, in the file or kept beside it.
+NAMES_NO_COLORS = "it names {count} filaments and no colors, so it is shown in one color"
+#: What is said when such a file is drawn in the colors kept for its filaments.
+DRAWN_AS_STATED = "each part is drawn in the color stated for the filament that prints it"
+
+
 @dataclass(frozen=True)
 class PrintFileColors:
     """The color each printed part of a sliced print archive is shown in.
     ``colors`` is keyed by part as the stage keys it, and is empty for a file
     that is no print file, prints in one filament, or leaves a part's color
-    unstated; ``said`` says so when several filaments are shown in one."""
+    unstated; ``said`` says so when several filaments are shown in one, or
+    are shown in colors stated for them and not by the file."""
 
     colors: dict[str, tuple[int, int, int]]
     said: str | None = None
@@ -2569,7 +2577,10 @@ def print_file_part_colors(input_path: str) -> PrintFileColors:
     """The filament color each part of the sliced print archive at
     *input_path* prints in, as the file states it.  Only a file whose parts
     print in two or more filaments, each with a stated color, is answered;
-    any other file gets no colors.  Never raises."""
+    any other file gets no colors.  A file nobody sliced, which numbers its
+    parts by filament and states no colors, is answered in the colors kept
+    for its filaments (:func:`kiln.declared_color.read_several`), and says it
+    names none when none are kept.  Never raises."""
     try:
         return _print_file_part_colors(input_path)
     except Exception:  # noqa: BLE001 -- a file that cannot be read states no color
@@ -2582,7 +2593,10 @@ def _print_file_part_colors(input_path: str) -> PrintFileColors:
     from kiln.untrusted_zip import open_untrusted_zip
 
     with open_untrusted_zip(input_path) as zf:
-        if not any(_PLATE_GCODE_RE.fullmatch(n) for n in zf.namelist()):
+        sliced = any(_PLATE_GCODE_RE.fullmatch(n) for n in zf.namelist())
+        # A file nobody sliced is answered only when it states no colors of
+        # its own: then the colors kept for its filaments are its colors.
+        if not sliced and any(stated_slot_colors(input_path)):
             return PrintFileColors({})
         settings = _sidecar_root(zf, _BAMBU_CONFIG)
         if settings is None or settings is _REFUSED:
@@ -2607,7 +2621,19 @@ def _print_file_part_colors(input_path: str) -> PrintFileColors:
         slots = set(object_slot.values()) | set(part_slot.values())
         if len(slots) < 2:
             return PrintFileColors({})
-        stated = stated_slot_colors(input_path)
+        if sliced:
+            stated = stated_slot_colors(input_path)
+        else:
+            # Colors the file states on its own parts stand, and are drawn
+            # from the file.
+            own = _filament_evidence(input_path) or {}
+            if own.get("slot_colors_by_part") or own.get("palette"):
+                return PrintFileColors({})
+            from kiln.declared_color import read_several
+
+            stated = list(read_several(input_path))
+            if not stated:
+                return PrintFileColors({}, said=NAMES_NO_COLORS.format(count=len(slots)))
         unsaid = PrintFileColors(
             {}, said=(
                 f"it prints in {len(slots)} filaments, but the file does not say "
@@ -2628,6 +2654,8 @@ def _print_file_part_colors(input_path: str) -> PrintFileColors:
             if rgb is None or colors.get(placed.key, rgb) != rgb:
                 return unsaid
             colors[placed.key] = rgb
+        if colors and not sliced:
+            return PrintFileColors(colors, said=DRAWN_AS_STATED)
         return PrintFileColors(colors) if colors else unsaid
 
 
@@ -2637,7 +2665,7 @@ def print_file_colors_sentence(input_path: str) -> str | None:
     ``None`` for a file that prints in one filament or is not a print file."""
     printed = print_file_part_colors(input_path)
     if printed.colors:
-        return "each part is drawn in the color of the filament that prints it"
+        return printed.said or "each part is drawn in the color of the filament that prints it"
     return printed.said
 
 

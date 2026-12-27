@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import hashlib
+import json
 import logging
 import os
 import threading
@@ -307,6 +308,24 @@ def _joints_tag(path: Path) -> str:
             return hashlib.sha256(fh.read()).hexdigest()[:16]
     except Exception:  # noqa: BLE001 — no note, no tag
         return ""
+
+
+def _filament_colors_sidecar(path: Path) -> bytes | None:
+    """The colors kept for the filaments of *path*, a file that numbers its
+    filaments and states no colors (:func:`kiln.declared_color.read_several`),
+    in filament order, so the /view page can draw it in them; ``None`` when
+    none are kept."""
+    try:
+        from kiln.declared_color import read_several
+
+        stated = read_several(str(path))
+        if len(stated) < 2:
+            return None
+        rows = [{"number": n, "hex": color.upper()} for n, color in enumerate(stated, start=1)]
+        return json.dumps({"filaments": rows}, separators=(",", ":")).encode("utf-8")
+    except Exception:  # noqa: BLE001 -- a color never costs the link
+        logger.debug("stage link: filament colors skipped", exc_info=True)
+        return None
 
 
 def _assembly_sidecar(path: Path) -> bytes | None:
@@ -594,6 +613,11 @@ def stage_link_for(
     apart = _assembly_sidecar(path)
     if apart:
         cache_key += ":assembly:" + hashlib.sha256(apart).hexdigest()[:16]
+    # And for the colors kept for its filaments: a link made before they were
+    # stated is not the link for the file once they are.
+    colored = _filament_colors_sidecar(path)
+    if colored:
+        cache_key += ":filaments:" + hashlib.sha256(colored).hexdigest()[:16]
     if bearer is not None:
         # Filed under who minted it as well, so a link made for another
         # credential is never handed back to a caller that named its own.
@@ -743,18 +767,25 @@ def _upload(
     # assembly (kiln.mechanism_stage).  A server that predates the field
     # ignores it.
     mechanism = _mechanism_sidecar(path)
+    # The colors kept for a file that numbers its filaments and states none,
+    # so the /view page draws it in them.  A server that predates the field
+    # ignores it.
+    filaments = _filament_colors_sidecar(path)
 
     with _bytes_to_send(path) as sent:
         if sent is None:
             return None, "unreadable"
         if sent[0] != path and sent[0].stat().st_size > _MAX_UPLOAD_BYTES:
             return None, "too_large"
-        return _post_upload(sent, token, printer_id, sidecar, joints, assembly, mechanism, arrival, httpx)
+        return _post_upload(
+            sent, token, printer_id, sidecar, joints, assembly, mechanism, arrival, httpx,
+            filaments=filaments if sent[0] == path else None,
+        )
 
 
 def _post_upload(
     sent: tuple[Path, str], token: str, printer_id: str | None, sidecar: Any, joints: Any, assembly: Any,
-    mechanism: Any, arrival: str, httpx: Any,
+    mechanism: Any, arrival: str, httpx: Any, *, filaments: Any = None,
 ) -> tuple[dict[str, Any] | None, str]:
     """POST *sent* (the bytes and the name they go under) and read the answer."""
     global _REFUSED_BEARER
@@ -773,6 +804,8 @@ def _post_upload(
                 files["assembly"] = ("assembly.json", assembly, "application/json")
             if mechanism:
                 files["mechanism"] = ("mechanism.json", mechanism, "application/json")
+            if filaments:
+                files["filaments"] = ("filaments.json", filaments, "application/json")
             resp = httpx.post(
                 f"{_api_base()}/api/view/mesh",
                 headers=client_headers({"Authorization": f"Bearer {token}"}),
