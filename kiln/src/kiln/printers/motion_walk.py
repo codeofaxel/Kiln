@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 
 from kiln.printers.base import PrinterError, PrinterStatus
 from kiln.printers.command_verdict import CommandVerdict
-from kiln.served_answer import read_refusal
+from kiln.served_answer import classify_answer, read_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -427,9 +427,9 @@ def walk_offer(adapter: Any, verb: str) -> dict[str, Any]:
     """Whether a walk of *verb* is on offer for *adapter*'s printer.
 
     ``{"offered": True, "verb", "steps_total"}`` (plus ``owner_to_confirm``
-    when the owner must still answer Kiln's question about the model) or
-    ``{"offered": False}``.  Sends nothing to the printer; never raises.
-    """
+    when the owner must still confirm the model) or ``{"offered": False}``,
+    with ``miss`` when Kiln's servers gave no answer.  Sends nothing to the
+    printer; never raises."""
     try:
         if verb not in WALK_VERBS:
             return {"offered": False}
@@ -444,6 +444,9 @@ def walk_offer(adapter: Any, verb: str) -> dict[str, Any]:
             if proof and proof.get("kind") == KIND_TO_CONFIRM:
                 out["owner_to_confirm"] = True
             return out
+        miss = classify_answer(answer)
+        if miss is not None and miss.cause != "refused":
+            return {"offered": False, "miss": miss}
     except Exception:  # noqa: BLE001 -- an offer is a courtesy
         logger.debug("walk: no offer", exc_info=True)
     return {"offered": False}
