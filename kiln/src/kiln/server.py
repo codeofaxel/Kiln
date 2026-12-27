@@ -10491,14 +10491,11 @@ def monitor_print(
                         if _ap_age_s >= 60
                         else f"{_ap_age_s:.0f}s ago"
                     )
-                    _ap_status = "paused"
-                    if _ap.get("skipped"):
-                        _ap_status = f"skipped ({_ap['skipped']})"
-                    elif _ap.get("error"):
-                        _ap_status = f"error ({_ap['error']})"
+                    from kiln.print_health_monitor import auto_pause_in_words
+
                     _auto_pause_line = (
                         f"AUTO_PAUSE: {_ap_age} "
-                        f"({_ap.get('issue_type', 'issue')} -> {_ap_status})"
+                        f"({_ap.get('issue_type', 'issue')} -> {auto_pause_in_words(_ap)})"
                     )
         except Exception as _sig_exc:
             logger.debug("Signal surfacing skipped: %s", _sig_exc)

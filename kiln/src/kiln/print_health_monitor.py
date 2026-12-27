@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from queue import Empty, Queue
 from typing import Any, TextIO
 
+from kiln import plain_words as _plain_words
 from kiln.auto_record_hook import note_cancel_requested
 from kiln.print_watchdog import (
     DEFAULT_NO_RISE_TIMEOUT_S,
@@ -34,6 +35,22 @@ def _works_the_filament(issue_type: str) -> bool:
 
     kinds = (FailureType.FILAMENT_RUNOUT, FailureType.NOZZLE_CLOG)
     return issue_type == "filament_out" or issue_type in {f"detect_failure_{k.value}" for k in kinds}
+
+
+#: Kiln losing touch with the printer, as the failure detector names it.  The printer prints on without
+#: Kiln, so this asks for no pause: one sent now would land on a healthy print once the printer answers again.
+_LOST_TOUCH = "detect_failure_communication_loss"
+
+
+def auto_pause_in_words(auto_pause: dict[str, Any]) -> str:
+    """What came of an automatic pause, from the ``auto_pause`` block of
+    :meth:`PrintHealthMonitor.get_latest_signals`: ``paused`` only once the
+    printer took the command."""
+    if auto_pause.get("skipped"):
+        return f"skipped ({auto_pause['skipped']})"
+    if auto_pause.get("error"):
+        return f"not paused ({auto_pause['error']})"
+    return "paused" if auto_pause.get("paused") else "asking the printer to pause"
 
 
 # ---------------------------------------------------------------------------
@@ -1053,7 +1070,11 @@ class PrintHealthMonitor:
             raise ValueError(f"Confidence must be between 0.0 and 1.0, got {confidence}")
 
         session = self._get_active_session(session_id)
-        auto_pause = session.policy.auto_pause_on_failure and confidence >= session.policy.failure_confidence_threshold
+        auto_pause = (
+            session.policy.auto_pause_on_failure
+            and confidence >= session.policy.failure_confidence_threshold
+            and issue_type != _LOST_TOUCH
+        )
 
         issue: dict[str, Any] = {
             "issue_type": issue_type,
@@ -1115,7 +1136,7 @@ class PrintHealthMonitor:
             registry = get_printer_registry()
             adapter = registry.get(session.printer_name)
         except Exception as exc:
-            issue["auto_pause_error"] = repr(exc)
+            issue["auto_pause_error"] = _plain_words.said(exc)
             logger.warning(
                 "Auto-pause skipped for session %s: adapter lookup failed: %s",
                 session.session_id,
@@ -1154,7 +1175,7 @@ class PrintHealthMonitor:
                 adapter, session.printer_name, keep_temps=filament_work, leave_nozzle=filament_work,
             )
         except Exception as exc:
-            issue["auto_pause_error"] = repr(exc)
+            issue["auto_pause_error"] = _plain_words.said(exc)
             logger.warning(
                 "Auto-pause failed for session %s issue %s: %s",
                 session.session_id,
@@ -1163,6 +1184,7 @@ class PrintHealthMonitor:
             )
             return
 
+        issue["auto_paused"] = True
         logger.warning(
             "Auto-paused printer %s for issue %s (session %s)",
             session.printer_name,
@@ -2000,6 +2022,7 @@ class PrintHealthMonitor:
                     "issue_type": issue_type or None,
                     "triggered_at": triggered_at,
                     "age_seconds": max(0.0, now - triggered_at),
+                    "paused": bool(issue.get("auto_paused")),
                     "skipped": issue.get("auto_pause_skipped"),
                     "error": issue.get("auto_pause_error"),
                 }
