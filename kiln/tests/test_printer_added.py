@@ -258,8 +258,11 @@ def _auth(tmp_path, adapter, *extra):
     from kiln.cli.config import PrinterSaveResult
     from kiln.cli.main import cli
 
+    config = tmp_path / "config.yaml"
+    config.write_text("printers: {bench: {type: moonraker, host: 192.0.2.5}}\n")
     with (
-        patch("kiln.cli.main.save_printer", return_value=PrinterSaveResult(tmp_path / "config.yaml", "bench", "added")),
+        patch("kiln.cli.config.get_config_path", return_value=config),
+        patch("kiln.cli.main.save_printer", return_value=PrinterSaveResult(config, "bench", "added")),
         patch("kiln.cli.main.load_printer_config", return_value={"type": "moonraker", "host": "192.0.2.5"}),
         patch("kiln.cli.main._make_adapter", side_effect=lambda _cfg: adapter),
         patch("kiln.camera_check.camera_setup_line", lambda *_a, **_k: (None, "")),

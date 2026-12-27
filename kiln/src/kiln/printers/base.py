@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -3264,6 +3264,28 @@ class PrinterAdapter(ABC):
 
     def disconnect(self) -> None:  # noqa: B027  (concrete no-op, not abstract)
         """Release any persistent connection this adapter holds."""
+
+    #: The attribute this adapter keeps the code, key or password it signs in
+    #: with under; empty for a printer with no login.
+    _login_attr: ClassVar[str] = ""
+
+    def take_saved_login(self, saved: Sequence[str]) -> bool:
+        """Sign in with the code, key or password now saved for this printer,
+        and return whether that is a change.
+
+        *saved* holds the one under each name the printer is saved by, the
+        name it goes by first.  While the one in use is among them nothing is
+        touched: no connection is dropped.  Otherwise the first is used from
+        the next request on, by the same object, so whatever holds this
+        printer follows."""
+        if not self._login_attr or not saved or getattr(self, self._login_attr, None) in saved:
+            return False
+        self.update_credentials(saved[0])
+        return True
+
+    def update_credentials(self, credential: str) -> None:  # noqa: B027  (a printer with no login has none to change)
+        """Sign in with *credential* from the next request on, and drop what
+        was opened, or refused, under the one before."""
 
     # -- identity & feature discovery -----------------------------------
 

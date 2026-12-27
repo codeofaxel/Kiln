@@ -635,6 +635,7 @@ def _reload_env_config() -> None:
     try:
         from kiln.cli.config import _read_config_file as _read_yaml
         from kiln.cli.config import get_config_path as _get_cfg_path
+        from kiln.cli.config import saved_credential as _saved_credential
 
         _yaml_full = _read_yaml(_get_cfg_path()) or {}
         _active = _yaml_full.get("active_printer") or "default"
@@ -660,9 +661,7 @@ def _reload_env_config() -> None:
         # Bambu stores the LAN Access Code under `access_code`; every
         # other backend uses `api_key`.  Internally the server treats
         # them interchangeably via `_PRINTER_API_KEY`.
-        _PRINTER_API_KEY = str(
-            _yaml_cfg.get("api_key") or _yaml_cfg.get("access_code") or ""
-        )
+        _PRINTER_API_KEY = _saved_credential(_yaml_cfg)
         _PRINTER_SERIAL = str(_yaml_cfg.get("serial", ""))
         if not _PRINTER_MODEL:
             _PRINTER_MODEL = str(_yaml_cfg.get("printer_model", ""))
@@ -1915,6 +1914,7 @@ def _get_adapter() -> PrinterAdapter:
     global _adapter  # noqa: PLW0603
 
     _install_print_lifecycle_hooks()
+    _follow_saved_logins()
 
     if _adapter is not None:
         from kiln.print_signoff import require_signoff
@@ -2824,8 +2824,10 @@ def _build_adapter_from_config_entry(name: str, entry: dict[str, Any]) -> Printe
     or requests an unsupported printer type, so the caller can emit
     a targeted warning rather than a generic "not found".
     """
+    from kiln.cli.config import saved_credential
+
     host = str(entry.get("host") or "").strip()
-    api_key = str(entry.get("api_key") or entry.get("access_code") or "").strip()
+    api_key = saved_credential(entry)
     printer_type = _normalize_printer_type(
         str(entry.get("type") or entry.get("printer_type") or "").strip().lower()
     )
@@ -8217,6 +8219,7 @@ def _get_registry() -> PrinterRegistry:
             # Defensive — registry module changes shouldn't break server boot.
             _registry = PrinterRegistry()
     _sync_printer_renames(_registry)
+    _follow_saved_logins()
     return _registry
 
 
@@ -8285,6 +8288,86 @@ def _sync_printer_renames(registry: PrinterRegistry) -> None:
         _renames_seen["mtime"] = mtime
     except Exception:  # noqa: BLE001 -- a registry that cannot be reconciled still answers as before
         logger.debug("printer rename sync skipped", exc_info=True)
+
+
+#: What the config file looked like when the printers open here were last
+#: matched with the logins saved in it.
+_logins_seen: dict[str, Any] = {"file": None}
+
+
+def _follow_saved_logins() -> None:
+    """Sign in to each printer this process has open with the code, key or
+    password saved for it now, when another process changed it (``kiln auth``
+    at a terminal while this server, or the bridge beside an app, runs).
+
+    A printer is matched by the machine it is open at, so every name of it
+    follows, the default too, and it stays the same adapter, so the queue and
+    a running watch follow with it.  A login already in use is left alone
+    (:meth:`~kiln.printers.base.PrinterAdapter.take_saved_login`), and so is a
+    printer registered for this session only, or one the environment names.
+    An address that changed is not followed: the login saved with it belongs
+    to the printer there.  Never raises; the common path costs one ``stat``.
+    """
+    global _PRINTER_API_KEY  # noqa: PLW0603
+    try:
+        from kiln.cli.config import get_config_path
+        from kiln.registry import ACTIVE_ALIAS, MACHINE_KEY_ATTR
+
+        path = get_config_path()
+        try:
+            found = os.stat(path)
+        except OSError:
+            return
+        looks = (str(path), found.st_mtime_ns, found.st_size)
+        if looks == _logins_seen["file"]:
+            return
+        _logins_seen["file"] = looks
+
+        saved = _read_config_printers()
+        active = _active_config_printer()[0]
+        default_key = _default_machine_key()
+        env_key = default_key if _PRINTER_CONFIG_SOURCE.startswith("env vars") else ""
+        if default_key and not env_key:
+            # Read by the door that opens the default printer, when it is not open yet.
+            logins = _logins_saved_for(saved, default_key, _PRINTER_SERIAL, [active])
+            if logins and _PRINTER_API_KEY not in logins:
+                _PRINTER_API_KEY = logins[0]
+
+        held = _registry.list_all() if _registry is not None else {}
+        for adapter in {id(a): a for a in (*held.values(), _adapter)}.values():
+            if not isinstance(adapter, PrinterAdapter):
+                continue
+            names = sorted((n for n, a in held.items() if a is adapter), key=lambda n: (n != active, n == ACTIVE_ALIAS))
+            key = getattr(adapter, MACHINE_KEY_ATTR, "")
+            if not key or key == env_key or any(name in _SESSION_PRINTERS for name in names):
+                continue
+            called = names[0] if names else active
+            logins = _logins_saved_for(saved, key, getattr(adapter, "_serial", ""), [active, *names])
+            try:
+                if adapter.take_saved_login(logins):
+                    logger.info("Printer %r now signs in with what was saved for it last", called)
+            except Exception:  # noqa: BLE001 -- one printer's trouble keeps no other from its login
+                logger.warning("Printer %r could not be moved to the login saved for it", called)
+    except Exception:  # noqa: BLE001 -- a printer that cannot be matched keeps the login it has
+        logger.debug("saved logins not followed", exc_info=True)
+
+
+def _logins_saved_for(
+    saved: dict[str, dict[str, Any]], key: str, serial: Any, names: list[str]
+) -> list[str]:
+    """The code, key or password under each name the machine *key* is saved
+    by, *names* first.  A printer told apart by a *serial* is matched by that
+    too: another serial at its address is another printer."""
+    from kiln.cli.config import saved_credential
+
+    serial = str(serial or "").strip().upper()
+    found = {
+        name: saved_credential(entry)
+        for name, entry in saved.items()
+        if _saved_entry_machine_key(entry) == key
+        and (not serial or str(entry.get("serial") or "").strip().upper() == serial)
+    }
+    return [found[n] for n in sorted(found, key=lambda n: names.index(n) if n in names else len(names)) if found[n]]
 
 
 #: Said when the queue cannot be answered for from here.  A refusal that
@@ -17536,6 +17619,43 @@ def _session_replace_notice(name: str, match: SavedPrinterMatch) -> str:
     )
 
 
+def _saved_without_opening(
+    unopened: PrinterError, *, answered: bool | None, warnings: list[str], has_credential: bool,
+    name: str, printer_type: str, **settings: Any,
+) -> dict:
+    """``register_printer``'s reply for a printer it can save and not open:
+    *unopened* is why.  The printer Kiln works with stays the one it was."""
+    from kiln import saved_login
+
+    try:
+        saved = save_printer(name, printer_type, **settings, set_active=False, probe=False)
+    except PrinterNameTaken as exc:
+        return _error_dict(
+            _plain_words.sentence(exc), code="NAME_TAKEN", extra={"suggested_name": exc.suggested_name}
+        )
+    login = saved_login.read_login(
+        printer_type, has_credential=has_credential, raised=unopened, answered=answered
+    )
+    after = saved_login.after_save(saved, login=login)
+    result: dict[str, Any] = {
+        "success": True,
+        "message": f"Saved printer {name!r} ({printer_type} @ {saved.host}).",
+        "name": name,
+        "saved": saved.outcome,
+        "persisted": True,
+        "config_path": str(saved.path),
+    }
+    if saved.notice:
+        result["notice"] = saved.notice
+        result["message"] += " " + saved.notice
+    if after is not None:
+        result.update(after.fields())
+        result["message"] = saved_login.said_with(after, result["message"])
+    if warnings:
+        result["warnings"] = list(warnings)
+    return result
+
+
 @mcp.tool(annotations=destructive("Register a printer"))
 def register_printer(
     name: str,
@@ -17823,6 +17943,14 @@ def register_printer(
             )
         live_model = printer_model or inherited.get("printer_model") or None
 
+        # An update that leaves the credential out keeps the saved one, so the
+        # printer opened here signs in with it too.  The save is handed only
+        # what was stated, and keeps the saved one by its own rule.
+        from kiln.cli.config import saved_credential
+
+        stated_key = api_key
+        api_key = api_key or saved_credential(inherited) or None
+
         if printer_type == "octoprint":
             adapter = OctoPrintAdapter(host=host, api_key=api_key, verify_ssl=verify_ssl)
         elif printer_type == "moonraker":
@@ -17834,12 +17962,27 @@ def register_printer(
                 **({"password": api_key} if api_key else {}),
             )
         elif printer_type == "creality":
-            adapter = CrealityAdapter(
-                host=host,
-                api_key=api_key or None,
-                model=live_model,
-                verify_ssl=verify_ssl,
-            )
+            try:
+                adapter = CrealityAdapter(
+                    host=host,
+                    api_key=api_key or None,
+                    model=live_model,
+                    verify_ssl=verify_ssl,
+                )
+            except PrinterError as exc:
+                # A Creality printer is opened by finding its control service,
+                # so one that is off or turns the key down cannot be opened.
+                # It is saved like any other, and the reply says what it
+                # answered.
+                if not persist:
+                    raise
+                return _saved_without_opening(
+                    exc, answered=url_answered, warnings=url_warnings,
+                    has_credential=bool(api_key),
+                    name=name, printer_type=printer_type, host=host, api_key=stated_key,
+                    printer_model=printer_model,
+                    camera_snapshot_url=camera_snapshot_url, camera_stream_url=camera_stream_url,
+                )
         elif printer_type == "bambu":
             if BambuAdapter is None:
                 return _error_dict(
@@ -17977,8 +18120,8 @@ def register_printer(
                     name,
                     printer_type,
                     host,
-                    api_key=api_key if printer_type != "bambu" else None,
-                    access_code=api_key if printer_type == "bambu" else None,
+                    api_key=stated_key if printer_type != "bambu" else None,
+                    access_code=stated_key if printer_type == "bambu" else None,
                     serial=serial,
                     machine_identity=machine_identity,
                     printer_model=printer_model,
@@ -18005,7 +18148,7 @@ def register_printer(
         # object not managed by the registry.  The registry's own
         # register() handles disconnecting its old adapter.
         global _adapter  # noqa: PLW0603
-        from kiln.registry import mark_machine_key, same_machine, saved_machine_key
+        from kiln.registry import ACTIVE_ALIAS, mark_machine_key, same_machine, saved_machine_key
 
         registry = _get_registry()
         mark_machine_key(adapter, saved_machine_key(printer_type, host))
@@ -18020,8 +18163,10 @@ def register_printer(
         # keeps one connection (the registry closes the old one once no
         # name holds it).  The given name goes last: it is what the printer
         # answers to.
+        moved: list[str] = []
         if old_default is not None and old_default is not adapter and same_machine(old_default, adapter):
-            for alias in sorted(n for n, held in registry.list_all().items() if held is old_default and n != name):
+            moved = sorted(n for n, held in registry.list_all().items() if held is old_default and n != name)
+            for alias in moved:
                 registry.register(alias, adapter)
         registry.register(name, adapter)
         if saved_outcome is not None:
@@ -18051,11 +18196,37 @@ def register_printer(
                     except Exception:
                         logger.debug("Failed to disconnect old default adapter", exc_info=True)
 
+        # What the printer answered to the credential it was given, and the
+        # machine's other names (kiln.saved_login, the one helper every door
+        # that saves a printer calls).  Asked with the old connection closed,
+        # so the printer is never asked to hold two.
+        from kiln import saved_login
+
+        login = saved_login.read_login(
+            printer_type, has_credential=bool(api_key), open_printer=lambda: adapter, answered=url_answered,
+        )
+        after = saved_login.after_save(saved_outcome, login=login) if saved_outcome is not None else (
+            saved_login.AfterSave(login) if login is not None else None
+        )
+        let_in = login is None or login.answer == saved_login.ACCEPTED
+        if login is not None and login.answer == saved_login.REFUSED:
+            # A name that worked keeps the printer it was opened with.
+            for alias in moved:
+                if alias != ACTIVE_ALIAS:
+                    registry.register(alias, old_default)
+        else:
+            for alias, held in registry.list_all().items():
+                if held is not adapter and same_machine(held, adapter):
+                    registry.register(alias, adapter)
+
         result = {
             "success": True,
             "message": f"Registered printer {name!r} ({printer_type} @ {host}).",
             "name": name,
         }
+        if after is not None:
+            result.update(after.fields())
+            result["message"] = saved_login.said_with(after, result["message"])
         if machine_identity is not None:
             result["machine_identity"] = machine_identity.to_dict()
         if saved_outcome is not None:
@@ -18115,19 +18286,20 @@ def register_printer(
             result["two_nozzles"] = _nozzles_line
             result["message"] += " " + _nozzles_line
 
-        # The printer answered: what adding it offers and asks
+        # The printer let Kiln in: what adding it offers and asks
         # (kiln.printer_added, the one helper every door that adds a printer calls).
-        if url_answered is not False:
+        if url_answered is not False and let_in:
             from kiln.printer_added import after_added
 
-            result.update(after_added(adapter, name))
+            result.update(after_added(adapter, name, state=login.state if login is not None else None))
 
         # Does the camera answer?  Asked once, here, without a frame: the
-        # printer's own camera only when the printer's address answered (an
-        # offline printer is not asked twice), and a camera the user supplied
-        # always, since it is on its own host.  A camera that does not answer
-        # is a warning, never a refusal: it may simply be off.
-        if url_answered is not False or getattr(adapter, "external_camera", None) is not None:
+        # printer's own camera only when the printer let Kiln in (one that is
+        # offline is not asked twice, and one that turned Kiln down shows it no
+        # camera either), and a camera the user supplied always, since it is on
+        # its own host.  A camera that does not answer is a warning, never a
+        # refusal: it may simply be off.
+        if (url_answered is not False and let_in) or getattr(adapter, "external_camera", None) is not None:
             from kiln.camera_check import camera_setup_line
 
             _handshake, _camera_line = camera_setup_line(adapter, door="tool")
@@ -18146,7 +18318,13 @@ def register_printer(
         except Exception:  # noqa: BLE001 — the printer is registered; an offer must not undo that
             logger.debug("camera add-on block after registration skipped", exc_info=True)
 
-        if printer_type == "bambu" and verify_connection:
+        if printer_type == "bambu" and verify_connection and not let_in:
+            # The reply has said why; its spools cannot be read either.
+            not_read = "The printer is saved, but its spools were not read: it has not let Kiln in."
+            result["bambu_ready"] = False
+            result["ams_summary"] = {"error": not_read, "retryable": login.answer != saved_login.REFUSED}
+            warnings_out.append(not_read)
+        elif printer_type == "bambu" and verify_connection:
             try:
                 ams_info = adapter.get_ams_status()
                 # Each loaded tray with the printer's id for it (``tray_id``,
@@ -18180,8 +18358,7 @@ def register_printer(
                     # Kiln is working with another printer and was not
                     # allowed to look at this one's spools.  Nothing failed:
                     # the printer is registered, and its spools were not
-                    # checked.  "Check LAN mode and the access code" would
-                    # send the person after a fault that is not there.
+                    # checked.
                     result["ams_summary"] = {
                         "not_checked": engagement_refusal_words(refusal),
                         "refusal": refusal,
@@ -18197,8 +18374,8 @@ def register_printer(
                         **_plain_words.detail_field(exc),
                     }
                     warnings_out.append(
-                        "Bambu printer was registered, but the live AMS verification failed. "
-                        "Check LAN mode, host, serial, and access code, then call ams_status()."
+                        "The printer is saved and let Kiln in, but its spools could not be read. "
+                        "Call ams_status() to read them again."
                     )
 
         if warnings_out:
@@ -26722,7 +26899,8 @@ def refresh_configured_printers() -> None:
     another program (the web bridge): a printer saved since this process
     started joins the registry under the names a fresh start would give
     it.  Additive, like :func:`register_configured_printers`: a printer
-    already registered is left as it is, and nothing is removed.
+    already registered keeps its adapter, with the login saved for it now
+    (:func:`_follow_saved_logins`), and nothing is removed.
 
     The default printer's own settings are read again only while this
     process has no default printer.  One it has already resolved keeps its

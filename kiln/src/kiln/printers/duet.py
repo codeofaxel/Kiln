@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from requests.exceptions import RequestException, Timeout
 from kiln import plain_words as _plain_words
 from kiln.printers import read_back
 from kiln.printers.base import (
+    CODE_REFUSED_ACCESS,
     DEFAULT_LOAD_LENGTH_MM,
     DEFAULT_PURGE_LENGTH_MM,
     DEFAULT_UNLOAD_LENGTH_MM,
@@ -62,6 +64,9 @@ _MAX_HOTEND_TEMP: float = 500.0
 _MAX_BED_TEMP: float = 200.0
 
 _GCODE_DIR: str = "0:/gcodes"
+
+#: How long ending a session may hold up the change of its password.
+_END_SESSION_WAIT_S: float = 3.0
 
 # How much of a print file one read from the board's answer takes
 _READ_CHUNK_BYTES: int = 64 * 1024
@@ -171,6 +176,7 @@ class DuetAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the RepRapFirmware HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_password"
 
     head_position = "head_and_extruder"
 
@@ -277,7 +283,8 @@ class DuetAdapter(PrinterAdapter):
             raise PrinterError(
                 "The Duet board rejected the password. Set the correct machine "
                 "password (configured with M551 in config.g), or clear it to use "
-                "the default."
+                "the default.",
+                code=CODE_REFUSED_ACCESS,
             )
         if err == 2:
             raise PrinterError(
@@ -559,6 +566,17 @@ class DuetAdapter(PrinterAdapter):
         finally:
             self._connected = False
             self._session.headers.pop("X-Session-Key", None)
+
+    def update_credentials(self, credential: str) -> None:
+        """Sign in with *credential* as the machine password from the next
+        request on.  The session opened with the one before is ended
+        first, so the next answer is to the new password."""
+        self._password = credential
+        if self._connected:
+            with contextlib.suppress(RequestException):
+                self._session.get(self._url("/rr_disconnect"), timeout=_END_SESSION_WAIT_S)
+        self._connected = False
+        self._session.headers.pop("X-Session-Key", None)
 
     # ------------------------------------------------------------------
     # G-code transport

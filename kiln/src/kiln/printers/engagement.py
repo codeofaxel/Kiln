@@ -57,6 +57,7 @@ UNGATED_METHODS: dict[str, str] = {
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
     "update_credentials": "a local setting",
+    "take_saved_login": "a local setting: the login saved for this printer, used from the next request on",
     "set_safety_profile": "a local setting",
     "declare_printer_model": "a local setting: the model the person told Kiln, and the safety limits read from it",
     "set_external_camera": "a local setting",

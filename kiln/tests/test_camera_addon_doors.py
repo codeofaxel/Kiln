@@ -310,10 +310,11 @@ def register(monkeypatch, tmp_path):
     import requests
 
     from kiln import server
-    from kiln.printers.base import CameraHandshake
+    from kiln.printers.base import CameraHandshake, PrinterState, PrinterStatus
     from kiln.printers.moonraker import MoonrakerAdapter
 
     monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
+    monkeypatch.setattr(MoonrakerAdapter, "get_state", lambda _self: PrinterState(True, PrinterStatus.IDLE))
     monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: tmp_path / "config.yaml")
     monkeypatch.setattr(requests, "head", lambda *_a, **_k: object())
     monkeypatch.setattr(server, "read_machine_identity_bounded", lambda _read: None)

@@ -2101,6 +2101,7 @@ class BambuAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by Bambu Lab MQTT + FTPS."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "stopwatch"
+    _login_attr: ClassVar[str] = "_access_code"
     _MODEL_REPORT_HOLDS_MOVES: ClassVar[bool] = True
     reports_filament_activity: ClassVar[bool] = True
     can_record_its_own_video: ClassVar[bool] = True
@@ -8164,6 +8165,8 @@ class BambuAdapter(PrinterAdapter):
         """Update the access code and force MQTT reconnection."""
         self._access_code = access_code
         self.disconnect()
+        # A refusal, and the wait after it, belong to the code before.
+        self._backoff.record_success()
         logger.info("Access code updated; MQTT will reconnect on next operation")
 
     # ------------------------------------------------------------------

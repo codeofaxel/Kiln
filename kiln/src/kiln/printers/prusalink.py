@@ -352,6 +352,7 @@ class PrusaLinkAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Prusa Link HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: How Kiln learns this printer's own pause and cancel moves.
     head_position = ("PrusaLink reports X and Y only while the head is still, and no extruder, so a "
@@ -448,6 +449,12 @@ class PrusaLinkAdapter(PrinterAdapter):
         return isinstance(cameras, list) and any(
             isinstance(camera, dict) and camera.get("connected") is True for camera in cameras
         )
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
+        self._printer_info_retry_at = 0.0
 
     def get_printer_info(self) -> PrinterInfo | None:
         """The printer's self-reported model, for telemetry and display."""

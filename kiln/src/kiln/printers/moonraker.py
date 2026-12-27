@@ -866,6 +866,7 @@ class MoonrakerAdapter(PrinterAdapter):
     """Concrete :class:`PrinterAdapter` backed by the Moonraker HTTP API."""
 
     _DURATION_SEMANTICS: ClassVar[str] = "frozen"
+    _login_attr: ClassVar[str] = "_api_key"
 
     #: Klipper says where the head is, and the extruder, while it moves.
     head_position = "head_and_extruder"
@@ -988,6 +989,11 @@ class MoonrakerAdapter(PrinterAdapter):
         if self._ws_monitor is not None:
             self._ws_monitor.stop()
             self._ws_monitor = None
+
+    def update_credentials(self, credential: str) -> None:
+        """Send *credential* as the key from the next request on."""
+        self._api_key = credential
+        self._session.headers["X-Api-Key"] = credential
 
     # ------------------------------------------------------------------
     # Internal HTTP helpers
