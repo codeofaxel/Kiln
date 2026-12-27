@@ -45,6 +45,7 @@ from kiln.printers.base import (
     CAUSE_WRONG_ACCESS_CODE,
     PrinterStatus,
     diagnose_read_failure,
+    nothing_behind,
 )
 
 if TYPE_CHECKING:
@@ -176,6 +177,13 @@ def _from_state(printer_type: str, has_credential: bool, state: Any) -> Login:
     cause, remedy = getattr(state, "cause", None) or "", getattr(state, "remedy", None) or ""
     if status is PrinterStatus.UNAUTHORIZED:
         return _refused(printer_type, has_credential, remedy, state)
+    if nothing_behind(state):
+        # The printer's own program took the credential and answers for the printer behind it.
+        need = _need(printer_type)
+        return Login(
+            ACCEPTED, f"The printer's own program answered and let Kiln in. {remedy}".strip(),
+            credential=need.name if need is not None and has_credential else "", state=state,
+        )
     if not getattr(state, "connected", False) or status in (PrinterStatus.STALE, PrinterStatus.CONNECTION_LIMIT):
         if not remedy:
             silent = diagnose_read_failure("", reachable=False)

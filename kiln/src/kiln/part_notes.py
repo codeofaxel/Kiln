@@ -205,7 +205,8 @@ def on_record(
         before = _arrival(out.get(ARRIVAL_KEY))
         if not out.get(CREDIT_KEY) or (before is not None and out[CREDIT_KEY] == before.line()):
             out[CREDIT_KEY] = source.line()
-        out[ARRIVAL_KEY] = source.to_dict()
+        if before is None or (before.kind, before.by) != (source.kind, source.by):
+            out[ARRIVAL_KEY] = source.to_dict()
     return out if (out or provenance is not None) else None
 
 
@@ -284,7 +285,7 @@ _DOORS: dict[str, Door] = {
 _TURN = frozenset({"make_printable", "prepare_ai_model_for_print", "rotate_model"})
 #: The edits that leave every height on the part as it was.
 _KEEP_HEIGHTS = frozenset({
-    "auto_color_by_height", "auto_color_by_region", "hollow_mesh_model", "kiln repair", "mirror_mesh_model",
+    "auto_color_by_height", "auto_color_by_region", "hollow_mesh_model", "mirror_mesh_model",
     "paint_mesh_regions", "remove_mesh_floating_regions", "repair_mesh",
 })
 
@@ -310,9 +311,11 @@ def door_of(tool: str, arguments: dict[str, Any] | None = None) -> Door | None:
         edit = (_edits().get("doors") or {}).get(tool)
         if not isinstance(edit, dict) or not edit.get("inputs"):
             return None
+        # An edit made at the terminal is a repair, which leaves heights alone.
+        at_terminal = tool in (_edits().get("people_doors") or ())
         door = Door(
             tuple(edit["inputs"]), tuple(edit.get("outputs") or ()),
-            turns=tool in _TURN, heights=tool in _KEEP_HEIGHTS,
+            turns=tool in _TURN, heights=at_terminal or tool in _KEEP_HEIGHTS,
         )
     said = arguments or {}
     if tool == "mirror_mesh_model" and str(said.get("axis") or "").strip().lower() == "z":

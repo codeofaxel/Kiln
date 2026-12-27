@@ -116,6 +116,11 @@ class TestAPrintedDownloadIsKept:
         assert said == {
             "import_origin": True,
             "arrival": {"kind": "downloaded", "by": "Model Shop"},
+            # The credit the model came with is on its record too.
+            "source_attribution": (
+                "Downloaded from Model Shop. Its listing was not read, so who designed it and its license "
+                "are not recorded."
+            ),
         }
 
     def test_the_block_and_the_sentence(self, home):
