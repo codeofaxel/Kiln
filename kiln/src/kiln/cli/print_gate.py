@@ -318,7 +318,7 @@ def show_the_bed(printer_name: str | None, *, queued: bool = False, tool: str = 
     bed goes through :func:`show_or_ask_for_a_look` for *tool*.  Raises
     nothing; a no to that look question ends the command."""
     try:
-        from kiln import consent_windows, plate_state
+        from kiln import camera_addon, consent_windows, plate_state
         from kiln.print_consent import BED_ROW, note_asked_look, row_label
         from kiln.server import _resolve_adapter, _resolve_effective_printer_name
 
@@ -330,12 +330,13 @@ def show_the_bed(printer_name: str | None, *, queued: bool = False, tool: str = 
             note_asked_look(aimed, look)
             click.echo(f"{row_label(BED_ROW)}: {plate_state.bed_row(look)}.")
             return
-        look = consent_windows.look_before_an_asked_start(
-            aimed, queued=queued,
-            before_the_camera=lambda: click.echo(
-                "Looking at the bed through the camera. The first picture can take about 15 seconds.",
-            ),
-        )
+        with camera_addon.seen_through(click.echo):
+            look = consent_windows.look_before_an_asked_start(
+                aimed, queued=queued,
+                before_the_camera=lambda: click.echo(
+                    "Looking at the bed through the camera. The first picture can take about 15 seconds.",
+                ),
+            )
         if look is None:
             return
         note_asked_look(aimed, look)

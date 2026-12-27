@@ -2542,8 +2542,11 @@ def capture_rtsp_frame(
 
     A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
     one thing to do; the address (credentials masked) and what the program
-    did go in ``detail``.
+    did go in ``detail``.  A program that would not open the camera over its
+    certificate is :data:`CAMERA_PROGRAM_REFUSED`: the camera did nothing wrong.
     """
+    from kiln import camera_addon
+
     said = f"{who[:1].upper()}{who[1:]}"
     shown = redact_url_credentials(stream_url)
     try:
@@ -2551,6 +2554,7 @@ def capture_rtsp_frame(
             [
                 ffmpeg, "-y",
                 "-rtsp_transport", "tcp",
+                *camera_addon.stream_options(ffmpeg),
                 "-i", stream_url,
                 "-frames:v", "1",
                 "-f", "image2",
@@ -2574,11 +2578,32 @@ def capture_rtsp_frame(
         ) from exc
     if result.returncode == 0 and result.stdout and len(result.stdout) > 100:
         return result.stdout
-    raise CameraStreamError(
-        f"{said} didn't send a picture. {then}",
-        code=CAMERA_UNREACHABLE,
-        detail=f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes",
-    )
+    words = _program_words(getattr(result, "stderr", b""), stream_url)
+    detail = f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes{words and f'; {words}'}"
+    if _CERTIFICATE_REFUSED_RE.search(words):
+        raise CameraStreamError(
+            f"The camera program Kiln uses wouldn't open {who}. Nothing is wrong with the camera. "
+            "Update Kiln on the computer connected to your printer, then try again.",
+            code=CAMERA_PROGRAM_REFUSED,
+            detail=detail,
+        )
+    raise CameraStreamError(f"{said} didn't send a picture. {then}", code=CAMERA_UNREACHABLE, detail=detail)
+
+
+#: What a program that reads a stream says when it will not take the other
+#: side's certificate, on each kind of computer.
+_CERTIFICATE_REFUSED_RE = re.compile(r"certificate|not trusted|-9807|0x80090325|0x800b0109", re.IGNORECASE)
+#: How a line of the program's own begins: the part of it that is speaking.
+_PROGRAM_LINE_RE = re.compile(r"^\[[^\]]*\]\s*")
+
+
+def _program_words(stderr: Any, stream_url: str) -> str:
+    """The program's own last words about a stream it could not read, with no address and no login in them."""
+    from kiln.redaction import redact_machine_text
+
+    text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
+    spoken = [line for line in text.splitlines() if _PROGRAM_LINE_RE.match(line) and stream_url not in line]
+    return redact_machine_text("; ".join(_PROGRAM_LINE_RE.sub("", line) for line in spoken[-3:]))[:300]
 
 
 def _first_jpeg(chunks) -> bytes | None:
@@ -2713,7 +2738,10 @@ def fetch_external_snapshot(camera: ExternalCamera, *, timeout: float = 10.0) ->
         if not ffmpeg:
             from kiln import camera_addon
 
-            raise camera_addon.refusal(yours=True)
+            camera_addon.get_ready(yours=True)
+            ffmpeg = find_ffmpeg()
+            if not ffmpeg:
+                raise camera_addon.refusal(yours=True)
         return capture_rtsp_frame(url, ffmpeg=ffmpeg, who="your camera")
 
     import urllib.error
@@ -2787,6 +2815,8 @@ NOT_A_PICTURE = "CAMERA_NOT_A_PICTURE"
 CAMERA_UNREACHABLE = "CAMERA_UNREACHABLE"
 #: The camera's address answered, and gave no picture.
 CAMERA_REFUSED = "CAMERA_REFUSED"
+#: The program Kiln reads a camera stream with would not open this camera.
+CAMERA_PROGRAM_REFUSED = "CAMERA_PROGRAM_REFUSED"
 #: The printer has no camera Kiln can use.
 NO_WEBCAM = "NO_WEBCAM"
 

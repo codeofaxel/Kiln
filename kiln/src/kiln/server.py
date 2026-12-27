@@ -10364,8 +10364,8 @@ def monitor_print(
                 logger.debug("Snapshot capture failed: %s (%s)", snap_exc, getattr(snap_exc, "detail", ""))
                 from kiln import camera_addon
 
-                # A camera waiting on the camera add-on: its own sentence, not a failure.
-                if getattr(snap_exc, "code", None) == camera_addon.REFUSAL_CODE:
+                # A camera Kiln is getting ready, or one waiting on the camera add-on: its own sentence, not a failure.
+                if getattr(snap_exc, "code", None) in camera_addon.ADDON_CODES:
                     snapshot_line = str(snap_exc)
                 else:
                     snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
@@ -17558,10 +17558,10 @@ def register_printer(
     names it and says where the person finds it; ``discover_printers``
     says the same for each printer it finds, before anything is asked.
 
-    When the printer's camera needs Kiln's free camera add-on and this
-    computer does not have it, the reply carries a ``camera_addon`` block:
-    say its ``message``, ask its ``ask``, and only after the person says
-    yes make the call its ``install`` names.
+    When the printer's camera waits on the person for Kiln's free camera
+    add-on, the reply carries a ``camera_addon`` block: say its ``message``
+    and follow its ``agent_note``.  Kiln adds the add-on by itself when the
+    camera is opened, so most printers carry none.
 
     When Kiln slices this printer for more than one nozzle and the slicer
     its maker publishes is missing or too old on this computer, the reply
@@ -19607,10 +19607,12 @@ def printer_snapshot(
     ``camera_snapshot_url`` / ``camera_stream_url``) is used instead of the
     printer's own; ``camera_source`` in the reply says which one answered.
 
-    Some cameras need Kiln's free camera add-on.  When it is missing, the
-    refusal carries a ``camera_addon`` block beside ``error``: say its
-    ``message``, ask its ``ask``, and only after the person says yes make
-    the call its ``install`` names; then take the snapshot again.
+    Some cameras need Kiln's free camera add-on, which Kiln adds by itself
+    the first time.  ``CAMERA_GETTING_READY`` means it is doing that: say the
+    ``camera_addon`` block's ``message``, wait its ``try_again_in_s``, and
+    take the snapshot again; there is nothing to ask the person.  Any other
+    ``camera_addon`` block beside ``error`` says in its ``agent_note`` what
+    to do.
 
     A camera that gave no picture is said in ``error.message`` in words for
     the person.  ``detail`` beside ``error``, when present, carries the
@@ -19677,10 +19679,13 @@ def printer_snapshot(
         return _error_dict(f"Printer {printer_name!r} not found.", code="NOT_FOUND")
     except CameraStreamError as exc:
         # A camera that did not answer may the next time (printer off or
-        # booting); every other camera refusal waits on the person.
+        # booting), and one Kiln is getting ready will; every other camera
+        # refusal waits on the person.
         from kiln import camera_addon, failure_kind
 
         transient = failure_kind.retryable(exc) if exc.code == "CAMERA_UNREACHABLE" else None
+        if exc.code == camera_addon.GETTING_READY_CODE:
+            transient = True
         return _error_dict(
             _plain_words.sentence(exc),
             code=exc.code,

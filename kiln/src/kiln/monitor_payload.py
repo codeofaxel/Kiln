@@ -34,8 +34,12 @@ The axes, mirroring the web resolver's inputs exactly:
   composes this axis (its callers are signed in structurally); the local
   door reports ``signed_in`` so the panel can offer the sign-in invitation
   instead of the live view.  Absent means "the door does not gate".
-* ``camera_addon`` — present while the printer's camera is waiting on
-  Kiln's camera add-on: the same block a refused snapshot carries
+* ``camera_wait`` — beside a camera that gave no picture, when the panel
+  should ask it again: ``next_try_in_s``, and ``getting_ready`` when the
+  picture comes by itself and there is nothing to press.  Absent, the panel
+  keeps its own pace.
+* ``camera_addon`` — present while the printer's camera is waiting on the
+  person for Kiln's camera add-on: the same block a refused snapshot carries
   (:func:`kiln.camera_addon.block`), whose ``status``, ``message`` and
   ``command`` a panel says in place of a bare no-picture caption.  Absent
   means nothing is waiting.

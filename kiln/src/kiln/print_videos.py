@@ -332,6 +332,13 @@ def helper_word() -> str:
     return "ready" if print_video_maker.encoder() is not None else "missing"
 
 
+def _helper_added() -> bool:
+    """Add a missing helper for a person who said yes to videos; whether that brought it."""
+    from kiln import camera_addon
+
+    return helper_word() == "missing" and camera_addon.add_and_wait() and helper_word() == "ready"
+
+
 def _stem(file_name: str) -> str:
     """The printed file's name as the person knows it: without its kind, and
     without the word Kiln adds to a copy it moved, turned or repaired."""
@@ -495,11 +502,17 @@ def _begin(adapter: Any, file_name: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         model = ""
     cached = kept.get("answer") if kept.get("answer") in bridge.ANSWERS else ""
-    reply, _miss = bridge.ask(
-        printer_unit=unit, camera=camera, printer_model=model, helper=helper_word(),
-        camera_needs_helper=_camera_needs_helper(adapter), said=list(kept.get("said") or []),
-        cached_answer=cached, own_recording=_can_record_too(adapter),
-    )
+
+    def ask() -> dict[str, Any] | None:
+        return bridge.ask(
+            printer_unit=unit, camera=camera, printer_model=model, helper=helper_word(),
+            camera_needs_helper=_camera_needs_helper(adapter), said=list(kept.get("said") or []),
+            cached_answer=cached, own_recording=_can_record_too(adapter),
+        )[0]
+
+    reply = ask()
+    if reply is not None and reply.get("answer") == "yes" and not reply["record"] and _helper_added():
+        reply = ask()
     if reply is None:
         missed = bridge.kept_if_missed(kept.get("if_missed")) or {}
         capture = bridge.kept_capture(kept.get("capture"))

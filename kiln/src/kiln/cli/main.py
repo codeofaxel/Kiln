@@ -3358,7 +3358,8 @@ def report(
             camera_addon_block: dict[str, Any] | None = None
             if not no_snapshot:
                 try:
-                    image_data = adapter.get_snapshot()
+                    with _camera_seen_through():
+                        image_data = adapter.get_snapshot()
                     if image_data is not None:
                         import uuid as _uuid
 
@@ -3374,8 +3375,8 @@ def report(
                 except Exception as snap_exc:
                     camera_addon_block = _camera_addon_block(snap_exc)
                     if camera_addon_block is not None:
-                        snapshot_line = (
-                            f"{_plain_words.said(snap_exc)} {_CAMERA_ADDON_COMMAND.format(command=camera_addon_block['command'])}"
+                        snapshot_line = " ".join(
+                            [_plain_words.said(snap_exc), *_camera_addon_steps(camera_addon_block)]
                         )
                     else:
                         snapshot_line = f"Snapshot capture failed: {_plain_words.said(snap_exc)}"
@@ -6402,6 +6403,18 @@ def _fetch_external_snapshot(source: str) -> bytes | None:
 _CAMERA_ADDON_COMMAND = "Add it with: {command}"
 
 
+def _camera_addon_steps(block: dict[str, Any]) -> list[str]:
+    """The line that adds the camera add-on, when *block* waits on the person to add it; its sentence says any other step."""
+    return [_CAMERA_ADDON_COMMAND.format(command=block["command"])] if block["status"] == "needed" else []
+
+
+def _camera_seen_through() -> Any:
+    """For a command that shows a picture: a camera Kiln is getting ready is waited for, and said, before the command ends."""
+    from kiln import camera_addon
+
+    return camera_addon.seen_through(lambda line: click.echo(line, err=True))
+
+
 def _camera_addon_block(exc: BaseException) -> dict[str, Any] | None:
     """The camera add-on block when *exc* is a camera refusal waiting on it, else ``None``."""
     from kiln import camera_addon
@@ -6418,17 +6431,15 @@ def _camera_addon_refusal(exc: BaseException, *, json_mode: bool) -> str | None:
     if block is None:
         return None
     if json_mode:
-        from kiln.camera_addon import REFUSAL_CODE, RESULT_KEY
+        from kiln.camera_addon import RESULT_KEY
 
         return format_response(
             "error",
             data={RESULT_KEY: block},
-            error={"code": REFUSAL_CODE, "message": str(exc)},
+            error={"code": getattr(exc, "code", None), "message": str(exc)},
             json_mode=True,
         )
-    return "\n".join(
-        [click.style(str(exc), fg="yellow"), _CAMERA_ADDON_COMMAND.format(command=block["command"])]
-    )
+    return "\n".join([click.style(str(exc), fg="yellow"), *_camera_addon_steps(block)])
 
 
 @cli.command()
@@ -6463,7 +6474,8 @@ def snapshot(ctx: click.Context, output: str | None, source: str | None, json_mo
             )
         else:
             adapter = _get_adapter_from_ctx(ctx)
-            image_data = adapter.get_snapshot()
+            with _camera_seen_through():
+                image_data = adapter.get_snapshot()
 
         if image_data is None:
             click.echo(
@@ -10480,7 +10492,8 @@ def stream(ctx: click.Context, port: int, do_stop: bool, do_check: bool, json_mo
 
             nearby = None
             if plate_state.camera_of(adapter) != "printer":
-                nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
+                with _camera_seen_through():
+                    nearby = camera_find.look_beside(adapter, ctx.obj.get("printer"), door="cli")
             if not has_camera_check(adapter) and nearby is None:
                 click.echo(format_error(NO_CAMERA_CHECK_MESSAGE, code="NO_CAMERA_CHECK", json_mode=json_mode))
                 sys.exit(1)
@@ -13367,6 +13380,8 @@ def _doctor_camera_check(printer: str, adapter: Any) -> dict[str, Any] | None:
     health = camera_addon.health()
     if health["installed"]:
         return {"name": "camera", "ok": True, "detail": camera_addon.WORDS["doctor_ready"], "source": health["source"]}
+    if not camera_addon.waits_for_person():
+        return {"name": "camera", "ok": True, "detail": camera_addon.WORDS["doctor_by_itself"].format(printer=printer)}
     command = camera_addon.block(printer_name=printer, moment="health")["command"]
     return {
         "name": "camera",

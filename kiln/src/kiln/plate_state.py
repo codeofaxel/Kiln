@@ -1544,6 +1544,10 @@ def look(adapter: Any) -> PlateLook:
         frame = adapter.get_snapshot()
     except Exception as exc:  # noqa: BLE001
         logger.debug("plate look: snapshot failed", exc_info=True)
+        from kiln.camera_addon import GETTING_READY_CODE
+
+        if getattr(exc, "code", None) == GETTING_READY_CODE:
+            return PlateLook(False, camera, why="Kiln is still getting the camera ready, which takes about a minute")
         return PlateLook(False, camera, why=f"the camera did not answer ({_plain_words.said(exc)})")
     if not frame or not isinstance(frame, (bytes, bytearray)):
         return PlateLook(False, camera, why="the camera answered with no image")
