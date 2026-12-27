@@ -8120,6 +8120,7 @@ class BambuAdapter(PrinterAdapter):
             ffmpeg=program or _stream_program(),
             who="the printer's camera",
             then=_LIVEVIEW_HINT,
+            signs_its_own=True,
         )
 
     def _raw_stream_url(self) -> str:

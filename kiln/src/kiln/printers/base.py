@@ -2537,16 +2537,23 @@ def capture_rtsp_frame(
     who: str = "the camera",
     then: str = _CHECK_IT_IS_ON,
     timeout: float = STREAM_FIRST_FRAME_WAIT,
+    signs_its_own: bool = False,
 ) -> bytes:
     """One JPEG frame cut from a camera stream by the program at *ffmpeg*.
+
+    *signs_its_own*: the camera is a printer's own, which has no certificate
+    but the one it signed.  So may any camera on a home or office network;
+    one at an address on the internet has to prove whose it is.
 
     A failure is ``CAMERA_UNREACHABLE``: it names *who* and says *then*, the
     one thing to do; the address (credentials masked) and what the program
     did go in ``detail``.  A program that would not open the camera over its
-    certificate is :data:`CAMERA_PROGRAM_REFUSED`: the camera did nothing wrong.
+    certificate is :data:`CAMERA_PROGRAM_REFUSED` where the camera did nothing
+    wrong, and :data:`CAMERA_REFUSED` where it had to prove whose it is.
     """
     from kiln import camera_addon
 
+    signs_its_own = signs_its_own or _on_a_private_network(stream_url)
     said = f"{who[:1].upper()}{who[1:]}"
     shown = redact_url_credentials(stream_url)
     try:
@@ -2554,7 +2561,7 @@ def capture_rtsp_frame(
             [
                 ffmpeg, "-y",
                 "-rtsp_transport", "tcp",
-                *camera_addon.stream_options(ffmpeg),
+                *(camera_addon.stream_options(ffmpeg) if signs_its_own else ()),
                 "-i", stream_url,
                 "-frames:v", "1",
                 "-f", "image2",
@@ -2578,9 +2585,16 @@ def capture_rtsp_frame(
         ) from exc
     if result.returncode == 0 and result.stdout and len(result.stdout) > 100:
         return result.stdout
-    words = _program_words(getattr(result, "stderr", b""), stream_url)
+    words, certificate_refused = _program_said(getattr(result, "stderr", b""), stream_url)
     detail = f"{shown}: ffmpeg exit {result.returncode}, {len(result.stdout or b'')} bytes{words and f'; {words}'}"
-    if _CERTIFICATE_REFUSED_RE.search(words):
+    if certificate_refused and not signs_its_own:
+        raise CameraStreamError(
+            f"Kiln didn't open {who}: the certificate at that address isn't a trusted one, so Kiln can't "
+            "be sure it's your camera. Use its address on your own network instead.",
+            code=CAMERA_REFUSED,
+            detail=detail,
+        )
+    if certificate_refused:
         raise CameraStreamError(
             f"The camera program Kiln uses wouldn't open {who}. Nothing is wrong with the camera. "
             "Update Kiln on the computer connected to your printer, then try again.",
@@ -2590,20 +2604,46 @@ def capture_rtsp_frame(
     raise CameraStreamError(f"{said} didn't send a picture. {then}", code=CAMERA_UNREACHABLE, detail=detail)
 
 
-#: What a program that reads a stream says when it will not take the other
-#: side's certificate, on each kind of computer.
+#: Names only a home or office network gives out.
+_LOCAL_NAME_ENDINGS = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+
+
+def _on_a_private_network(url: str) -> bool:
+    """Whether *url* names a place on a home or office network, by its address or its name."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    except ValueError:
+        return False
+    try:
+        return not ipaddress.ip_address(host.split("%", 1)[0]).is_global
+    except ValueError:
+        return bool(host) and ("." not in host or host.endswith(_LOCAL_NAME_ENDINGS))
+
+
+#: What the part of the program that checks certificates says when it will not
+#: take one, on each kind of computer.
 _CERTIFICATE_REFUSED_RE = re.compile(r"certificate|not trusted|-9807|0x80090325|0x800b0109", re.IGNORECASE)
-#: How a line of the program's own begins: the part of it that is speaking.
-_PROGRAM_LINE_RE = re.compile(r"^\[[^\]]*\]\s*")
+_CERTIFICATE_PART = "tls"
+#: A line of the program's own: the part of it that is speaking, then what it says.
+_PROGRAM_LINE_RE = re.compile(r"^\[([^\s\]]+)[^\]]*\]\s*(.*)$")
 
 
-def _program_words(stderr: Any, stream_url: str) -> str:
-    """The program's own last words about a stream it could not read, with no address and no login in them."""
+def _program_said(stderr: Any, stream_url: str) -> tuple[str, bool]:
+    """The program's last words about a stream it could not read, and whether it turned the certificate away.
+
+    The words can repeat what the camera answered, so they are quoted
+    (:func:`kiln.quoted_text.fence`), with no address and no login in them.
+    """
     from kiln.redaction import redact_machine_text
 
     text = stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else str(stderr or "")
-    spoken = [line for line in text.splitlines() if _PROGRAM_LINE_RE.match(line) and stream_url not in line]
-    return redact_machine_text("; ".join(_PROGRAM_LINE_RE.sub("", line) for line in spoken[-3:]))[:300]
+    lines = [found.groups() for line in text.splitlines() if stream_url not in line and (found := _PROGRAM_LINE_RE.match(line))]
+    refused = any(part == _CERTIFICATE_PART and _CERTIFICATE_REFUSED_RE.search(said) for part, said in lines)
+    words = redact_machine_text("; ".join(said for _part, said in lines[-3:]))[:300]
+    return (fence(words) if words else ""), refused
 
 
 def _first_jpeg(chunks) -> bytes | None:
