@@ -143,10 +143,15 @@ BRIDGE_ARGUMENTS: Mapping[str, frozenset[str]] = MappingProxyType(
         "resume_print": frozenset({"printer_name"}),
         "cancel_print": frozenset({"printer_name"}),
         "cancel_queued_job": frozenset({"job_id"}),
-        # The printer's own record on this computer: the web's rename button
-        # and its model picker, which names a catalog model only.
+        # The printer's own record on this computer: the web's rename button,
+        # its model picker, and the bed of a printer outside the catalog, whose
+        # first print waits for it.  Such a bed is taken with its source and the
+        # person's yes, and only where this computer has none on record
+        # (:func:`bridge_refusal`).
         "rename_printer": frozenset({"printer_name", "new_name"}),
-        "set_printer_model": frozenset({"printer_model", "printer_name", "replace"}),
+        "set_printer_model": frozenset({
+            "printer_model", "printer_name", "printer_make", "replace", "bed_mm", "bed_source", "bed_confirmed",
+        }),
         # The file the printer is printing, for the web's live layer view.
         "publish_print_twin": frozenset({"printer_name"}),
         # A model file of the person's own, found here by its name, and the
@@ -219,6 +224,16 @@ def bridge_refusal(tool: str, args: Any) -> dict | None:
             "tool": tool,
             "code": BRIDGE_REFUSED_CODE,
             "argument": extra[0],
+        }
+    if args.get("bed_mm") is not None and args.get("replace"):
+        return {
+            "message": (
+                "Kiln on this computer does not let the web or an app replace a bed size it has on record; "
+                "that is changed only on this computer. Nothing was run."
+            ),
+            "tool": tool,
+            "code": BRIDGE_REFUSED_CODE,
+            "argument": "replace",
         }
     return None
 

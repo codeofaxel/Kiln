@@ -79,8 +79,6 @@ NEVER_FROM_THE_RELAY = (
     ("resume_print", "hardware_confirmed"),
     ("printer_snapshot", "save_path"),
     ("set_printer_model", "slicer_file"),
-    ("set_printer_model", "bed_mm"),
-    ("set_printer_model", "bed_confirmed"),
     ("printer_status", "printer_names"),
     ("slice_and_print", "input_path"),
     ("slice_and_print", "profile"),
@@ -271,7 +269,14 @@ class TestTheListedToolsStillRun:
         assert ran[0][1]["input_path"] == "/tmp/model.stl"
 
     def test_each_with_every_argument_its_list_allows(self):
-        for tool, allowed in BRIDGE_ARGUMENTS.items():
+        # A bed size and leave to replace are each allowed, and never together.
+        calls = [
+            (tool, allowed - apart)
+            for tool, allowed in BRIDGE_ARGUMENTS.items()
+            for apart in ([{"replace"}, {"bed_mm"}] if {"replace", "bed_mm"} <= allowed else [set()])
+        ]
+        assert len(calls) == len(BRIDGE_ARGUMENTS) + 1
+        for tool, allowed in calls:
             recorded: list = []
             fetched: list = []
             args = {name: f"v-{name}" for name in allowed - _READ_HERE}
@@ -434,7 +439,12 @@ _LOCAL_ONLY_ARGUMENT = (
 _CARRIED_ON_PURPOSE = {
     ("set_printer_model", "replace"): (
         "the web's model picker sends it only after the person has seen the model it replaces; "
-        "the picker names a catalog model, never a file or a bed"
+        "it never comes with a file, and one that comes with a bed is refused (bridge_refusal)"
+    ),
+    ("set_printer_model", "bed_confirmed"): (
+        "the bed size a person said yes to away from this computer, for a printer whose first print "
+        "waits for it; it fills a gap and never replaces a bed on record "
+        "(tests/test_unknown_bed_never_passes.py)"
     ),
     ("slice_and_print", "keep_record"): (
         "the person's own choice on the web's approve dialog: not to keep this print, or to keep "
