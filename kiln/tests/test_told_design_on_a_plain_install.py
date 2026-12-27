@@ -32,7 +32,8 @@ from kiln.history_vault import HistoryVault, mark_archived_here
 trimesh = pytest.importorskip("trimesh")
 
 BUNDLED = json.loads((Path(server.__file__).parent / "pro_tool_manifest.json").read_text(encoding="utf-8"))
-BLOCK = BUNDLED["which_design"]
+#: The words and steps this goes by, as Kiln's servers send them once it is on.
+BLOCK = json.loads((Path(__file__).parent / "fixtures" / "which_design.json").read_text(encoding="utf-8"))
 
 
 class _NoKilnPro:

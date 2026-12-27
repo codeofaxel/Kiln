@@ -447,8 +447,17 @@ def _keep(pending: Pending, output: str) -> dict[str, Any]:
             # The person's own file: how the last version was made says nothing
             # of this one, and what the design itself is stays with it.
             recipe.source_scad, recipe.parameters, recipe.parts = "", {}, []
-            recipe.provenance = {k: provenance[k] for k in _OF_THE_DESIGN if k in provenance} or None
-        recipe.provenance = part_notes.on_record(recipe.provenance, part_notes.of_file(output))
+            # The last version's source goes along only so a credit Kiln wrote
+            # from it can be told from one somebody typed; it is this file's
+            # only when the file says so itself.
+            kept = {k: provenance[k] for k in (*_OF_THE_DESIGN, part_notes.ARRIVAL_KEY) if k in provenance}
+            said = part_notes.of_file(output)
+            kept = part_notes.on_record(kept, said) or {}
+            if not said.came_from.get("arrival"):
+                kept.pop(part_notes.ARRIVAL_KEY, None)
+            recipe.provenance = kept or None
+        else:
+            recipe.provenance = part_notes.on_record(recipe.provenance, part_notes.of_file(output))
         save_recipe(recipe, str(folder))
     extra = after_local_save(parent.design_id)
     from kiln.print_links import link_soon

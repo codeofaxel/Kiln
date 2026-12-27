@@ -149,7 +149,11 @@ def _lay_color(known: Known, path: str, *, first: bool) -> None:
         return
     here = declared_color.read(path)
     if not first:
-        if known.color is not None and here is not None and here.hex6 != known.color.hex6:
+        each = declared_color.read_several(path)
+        other_color = known.color is not None and here is not None and here.hex6 != known.color.hex6
+        # A color for each filament is one note too: two lists that differ are two colorings.
+        other_list = bool(each) and bool(known.filaments) and list(each) != list(known.filaments)
+        if other_color or other_list:
             declared_color.forget(path)
         return
     if here is not None or declared_color.read_several(path):
@@ -318,6 +322,9 @@ def door_of(tool: str, arguments: dict[str, Any] | None = None) -> Door | None:
             turns=tool in _TURN, heights=at_terminal or tool in _KEEP_HEIGHTS,
         )
     said = arguments or {}
+    if tool == "import_step_file" and said.get("merge_bodies") is False and str(said.get("output_format")).lower() == "stl":
+        # One STL for each part of the CAD file: each is a piece of it.
+        return replace(door, pieces=True)
     if tool == "mirror_mesh_model" and str(said.get("axis") or "").strip().lower() == "z":
         return replace(door, turns=True, heights=False)
     if tool == "rotate_model" and not (said.get("rotation_x") or said.get("rotation_y")):
