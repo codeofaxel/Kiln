@@ -47,10 +47,11 @@ _TERMS_SUMMARY = """\
   3. Free is for personal projects. Pro adds selling prints of your
      own designs. Fulfilling client and custom orders is a
      Business-tier feature.
-  4. Fees are shown up front. Fulfillment orders carry a 5%
-     orchestration fee (min $0.25, max $200): none on your first
-     order, or on Pro's first 3 each month. Printing on your own
-     printer is always free.
+  4. Fees are shown up front. Fulfillment orders carry an
+     orchestration fee of 5% of the print price or $1, whichever is
+     more, capped at $200: none on your first order, or on Pro's
+     first 3 each month. Printing on your own printer is always
+     free.
   5. Third parties set their own rules. Marketplaces and fulfillment
      partners are governed by their terms, not Kiln's.
   6. Kiln is provided "as is", without warranty.
