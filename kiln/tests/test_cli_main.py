@@ -2180,6 +2180,8 @@ class TestMonitor:
         mock_instance, captured = self._stub_monitor_class(mock_adapter)
         p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
         with p1, p2, p3, patch(
+            "kiln.cli.config.get_config_path", return_value=config_file,
+        ), patch(
             "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
         ):
             # Use --json so the CLI takes the polling path which
@@ -2195,6 +2197,44 @@ class TestMonitor:
         assert captured.get("printer") == "test-printer"
         # Exit cleanly when the session ends in COMPLETED status.
         assert result.exit_code == 0, result.output
+
+    @pytest.mark.parametrize(
+        ("args", "saved", "expected"),
+        [
+            (["--printer", "monitor-registry-test"], "monitor-registry-test", "monitor-registry-test"),
+            ([], "monitor-saved-test", "monitor-saved-test"),
+            ([], None, "default"),
+        ],
+        ids=["explicit-printer", "saved-active-printer", "no-saved-name"],
+    )
+    def test_monitor_command_registers_adapter_in_registry(
+        self, runner, mock_adapter, config_file, monkeypatch, args, saved, expected
+    ):
+        """The monitor looks the printer up by its saved name, so it must be registered."""
+        import yaml
+
+        from kiln.registry import get_printer_registry
+
+        monkeypatch.delenv("KILN_PRINTER_HOST", raising=False)
+        printers = {saved: {"type": "moonraker", "host": "http://test.local:7125"}} if saved else {}
+        config_file.write_text(yaml.safe_dump({"active_printer": saved, "printers": printers}))
+        mock_instance, captured = self._stub_monitor_class(mock_adapter)
+        registry = get_printer_registry()
+        if expected in registry._printers:
+            registry.unregister(expected)
+        p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
+        try:
+            with p1, p2, p3, patch(
+                "kiln.cli.config.get_config_path", return_value=config_file,
+            ), patch(
+                "kiln.print_health_monitor.PrintHealthMonitor", return_value=mock_instance,
+            ):
+                result = runner.invoke(cli, [*args, "monitor", "--json", "--timeout", "1"])
+            assert registry.get(expected) is mock_adapter, result.output
+            assert captured.get("printer") == expected
+        finally:
+            if expected in registry._printers:
+                registry.unregister(expected)
 
     def test_monitor_command_says_what_is_watching_before_it_starts(
         self, runner, mock_adapter, config_file

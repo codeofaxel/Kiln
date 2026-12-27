@@ -279,7 +279,7 @@ class TestWhatEachCameraAnswers:
             probes = adapter.camera_probes()
         assert MoonrakerAdapter.camera_check_ids == ("moonraker_webcam_list",)
         assert [(p.probe_id, p.url) for p in probes] == [
-            ("moonraker_webcam_list", "http://192.0.2.8:7125/webcam/?action=stream")
+            ("moonraker_webcam_list", "http://192.0.2.8/webcam/?action=stream")
         ]
         with mock.patch.object(adapter, "_get_json", return_value={"result": {"webcams": []}}):
             handshake = adapter.camera_handshake()

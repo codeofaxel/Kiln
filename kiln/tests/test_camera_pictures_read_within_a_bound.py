@@ -94,7 +94,7 @@ class TestAKlipperPrinter:
         answer = _Answer()
         with mock.patch.object(adapter._camera_session, "send", return_value=answer) as get:
             assert adapter.get_snapshot() == JPEG
-        assert get.call_args.args[0].url == "http://192.0.2.7:7125/webcam/?action=stream"
+        assert get.call_args.args[0].url == "http://192.0.2.7/webcam/?action=stream"
         assert answer.closed
 
     def test_a_video_address_with_no_picture_is_refused_in_words(self) -> None:
@@ -110,7 +110,7 @@ class TestAKlipperPrinter:
         adapter = _klipper([{"name": "cam", "snapshot_url": "/webcam/?action=snapshot", "stream_url": "/webcam/?action=stream"}])
         with mock.patch.object(adapter._camera_session, "send", return_value=_Answer("still")) as get:
             assert adapter.get_snapshot() == JPEG
-        assert get.call_args.args[0].url == "http://192.0.2.7:7125/webcam/?action=snapshot"
+        assert get.call_args.args[0].url == "http://192.0.2.7/webcam/?action=snapshot"
 
     def test_with_no_camera_listed_the_printers_own_video_address_is_read(self) -> None:
         own = "http://192.0.2.7:8080/?action=stream"
@@ -151,9 +151,11 @@ class TestAKlipperPrinter:
 
     def test_the_api_key_goes_only_to_moonrakers_own_origin(self) -> None:
         adapter = _klipper([{"name": "cam", "snapshot_url": "/webcam/?action=snapshot"}], api_key="moonraker-key")
-        with mock.patch.object(adapter._camera_session, "send", return_value=_Answer("still")) as send:
+        with mock.patch.object(adapter._camera_session, "send", side_effect=[requests.ConnectionError("refused"), _Answer("still")]) as send:
             assert adapter.get_snapshot() == JPEG
-        sent = send.call_args.args[0]
+        frontend, sent = (call.args[0] for call in send.call_args_list)
+        assert frontend.url == "http://192.0.2.7/webcam/?action=snapshot"
+        assert "X-Api-Key" not in frontend.headers
         assert sent.url == "http://192.0.2.7:7125/webcam/?action=snapshot"
         assert sent.headers.get("X-Api-Key") == "moonraker-key"
 
