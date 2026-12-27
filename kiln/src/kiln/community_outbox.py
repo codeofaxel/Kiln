@@ -801,16 +801,8 @@ def _recorded_word(row: dict[str, Any]) -> dict[str, Any] | None:
 
 def _not_shared_because(word: dict[str, Any], row: dict[str, Any], db: Any = None) -> str | None:
     """Why *word* about the print of *row* (``{}`` when this computer has no
-    record of it) is not shared, or ``None`` when it is.
-
-    Shared: a print that worked, a print that came out bad, and a print its
-    printer stopped by itself, each with who said so.  Not shared: a canceled
-    print, one whose ending is not known, one something outside the printer
-    stopped, and a bad print on a printer the person had marked as needing
-    repair (:func:`kiln.failure_vocabulary.excused_by_repair`).  A printer's
-    own stop is shared only from this computer's record of it or from someone
-    who was there.
-    """
+    record of it) is not shared, as a short reason, or ``None`` when it is
+    shared."""
     from kiln.failure_vocabulary import SAW_THE_PART, ending_verdict, excused_by_repair
     from kiln.persistence import KilnDB
 
