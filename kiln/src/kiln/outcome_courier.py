@@ -14,7 +14,7 @@ What goes up for every print, and all that goes up for a print of no kept
 version: the row's own account id (random, minted here once; never the job
 id, which is often a file's name), the id of the start record Kiln's servers
 made for the print, when they made one (theirs, handed to this computer at
-the start), and, when it names that record, the AI app that asked for the
+the start), the AI app that asked for the
 print, as its word in :data:`kiln.agent_host.APPS`
 (:mod:`kiln.print_asked_from`; left out when no app did), the ending, who
 settled it, a failure-vocabulary word, whether any plastic was laid before
@@ -108,7 +108,7 @@ APP_KEY = "agent_app"
 APP_KEPT_KEY, APP_KEPT = "asking_app", "kept"
 #: The setting that says which prints sent before the account kept the app have
 #: been owed to it again: those :func:`asking_app` names an app for.
-APPS_OWED_SETTING, APPS_OWED = "outcome_apps_owed", "recorded starts"
+APPS_OWED_SETTING, APPS_OWED = "outcome_apps_owed", "every print"
 
 _SYNC_ID = re.compile(r"^[0-9a-f]{32}$")
 _WORD = re.compile(r"^[a-z_]{1,40}$")
@@ -234,13 +234,10 @@ def flush(wait: float = _EXIT_WAIT_S) -> bool:
 
 def asking_app(row: dict[str, Any]) -> str:
     """The AI app that asked for the print *row*, as its account hears it:
-    named only for a print whose start Kiln's servers recorded, which is what
-    the Privacy Policy says is kept.  ``""`` for any other print, and for one
-    no app asked for."""
+    ``""`` for a print no app asked for."""
     from kiln.print_asked_from import app_of
-    from kiln.print_consent import as_start_event_id
 
-    return app_of(row.get("asked_from")) if as_start_event_id(row.get("start_event_id")) else ""
+    return app_of(row.get("asked_from"))
 
 
 def _owe_earlier_apps(db: Any, just_sent: Collection[int]) -> None:

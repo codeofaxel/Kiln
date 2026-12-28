@@ -299,9 +299,8 @@ def test_the_ending_another_apps_kiln_sends_keeps_the_app_that_asked(at):
     assert "claude-desktop" in said_by, "the request itself names the app that sends it"
 
 
-def test_the_app_is_sent_only_for_a_start_kilns_servers_recorded(at):
-    """What the Privacy Policy says is kept.  The print's own row still names
-    the app, here."""
+def test_the_app_is_sent_for_a_print_whose_yes_never_left_the_computer(at):
+    """Kiln's servers have no record of its start, and hear of it as it ends."""
     _driven_by("codex-mcp-client")
     path = at.shop.file()
     at.shop.upload(path)
@@ -310,7 +309,7 @@ def test_the_app_is_sent_only_for_a_start_kilns_servers_recorded(at):
     assert _row()["asked_from"] == "codex" and not _row()["start_event_id"]
     _ends(at)
     (sent,) = _sent(at)
-    assert "agent_app" not in sent and "print_event_id" not in sent
+    assert sent["agent_app"] == "codex" and "print_event_id" not in sent
 
 
 # ---------------------------------------------------------------------------
