@@ -138,10 +138,12 @@ def test_an_answer_to_another_command_under_the_same_number_earns_no_longer_wait
     assert "NOT confirmed" in verdict["message"]
 
 
-def test_a_value_the_printer_already_holds_returns_at_once(run) -> None:
+def test_a_value_the_printer_already_holds_returns_at_once(run, monkeypatch) -> None:
+    full_wait = 20.0
+    monkeypatch.setattr(bambu_mod, "_COMMAND_CONFIRM_WINDOW_S", full_wait)
     began = time.monotonic()
     verdict = run("sport", (3, 124), [(0.06, _answer("3"))])
-    assert time.monotonic() - began < USUAL_WAIT
+    assert time.monotonic() - began < full_wait / 2
     assert verdict["evidence"]["already_at_requested_value"] is True
     assert verdict["evidence"]["window_seconds"] == 0.0
     assert "already reported" in verdict["message"]
