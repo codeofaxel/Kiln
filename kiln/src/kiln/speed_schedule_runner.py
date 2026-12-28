@@ -13,6 +13,13 @@ different job from the one it started watching -- a schedule written for
 one part must never pace another.  A printer that stops answering is asked
 again: its print may still be going.
 
+For a print's first seconds a printer can go on showing the one before it:
+its name, its progress, its last layer.  Kiln's record of the print it has
+just started says which print that is, so a schedule asked for then begins
+once the printer shows it, or is refused with the reason
+(:func:`wait_for_its_print`).  A printer still getting ready is sent no
+speed.
+
 Nothing here decides a speed.  A segment's value is sent as it was given:
 through the Bambu adapter's preset when the printer takes only presets,
 otherwise as the standard feedrate command.  The adapter's own gates
@@ -29,8 +36,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln.printers.base import PRINT_OVER_STATES, UNREACHABLE_STATES
-from kiln.printers.job_identity import DIFFERENT, SeenAs
+from kiln.printers.base import PRINT_OVER_STATES, UNREACHABLE_STATES, PrinterError, PrinterStatus
+from kiln.printers.job_identity import DIFFERENT, OUT_OF_SIGHT_S, SeenAs
+from kiln.printers.progress_motion import normalize_job_label
+from kiln.quoted_text import fence
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +54,12 @@ _ENDED = frozenset(status.value for status in PRINT_OVER_STATES)
 _OUT_OF_REACH = frozenset(status.value for status in UNREACHABLE_STATES)
 #: How long a printer may stay out of reach before the schedule is given up.
 OUT_OF_REACH_LIMIT_S = 2 * 3600.0
+#: How long a request waits for the printer to show the print Kiln has just
+#: started on it, and how often it looks.
+CATCH_UP_S = 20.0
+CATCH_UP_LOOK_S = 1.0
+#: The code of the refusal when it does not.
+NOT_SHOWN_YET = "PRINT_NOT_SHOWN_YET"
 
 
 class ScheduleRefused(ValueError):
@@ -163,14 +178,17 @@ def floor_schedule(
     (:func:`kiln.live_speed_floor.judge`), and the judgements made; with
     *past_the_melt_limit* each is kept as asked and judged only to say what
     it costs.  Raises :class:`ScheduleRefused` for a schedule that is not
-    well formed."""
+    well formed.  The running print is the one
+    :func:`wait_for_its_print` waits for."""
     from kiln.live_speed_floor import judge, judging_layers
     from kiln.live_speed_floor import past_the_melt_limit as past
 
+    segments = parse_segments(schedule)
+    wait_for_its_print(adapter)
     presets = takes_presets(adapter)
     out: list[dict[str, int]] = []
     judgements: list[Any] = []
-    for segment in parse_segments(schedule):
+    for segment in segments:
         percent = segment.speed_percent
         if percent > 100:
             preset = nearest_preset(percent) if presets else None
@@ -188,6 +206,72 @@ def _state_word(adapter: Any) -> str:
     state = adapter.get_state()
     status = getattr(state, "effective_state", None) or getattr(state, "state", None)
     return str(getattr(status, "value", status) or "unknown")
+
+
+def _just_started(adapter: Any) -> tuple[str, float] | None:
+    """``(file, when)`` of the print Kiln started on this printer less than
+    :data:`~kiln.printers.job_identity.OUT_OF_SIGHT_S` ago, from the record
+    its start left, or ``None``.  A print that young is the one on the
+    printer: there has been no time to end it and begin another."""
+    try:
+        from kiln.monitor_twin import _epoch, active_twin
+        from kiln.printers.base import outcome_printer_name
+
+        record = active_twin(outcome_printer_name(adapter)) or {}
+        file, began = record.get("file_name"), _epoch(record.get("started_at"))
+    except Exception:  # noqa: BLE001 -- a record that cannot be read names no print
+        logger.debug("the last start's record was not read", exc_info=True)
+        return None
+    if not file or began is None or abs(time.time() - began) >= OUT_OF_SIGHT_S:
+        return None
+    return str(file), began
+
+
+def _not_its_own(job: Any, file: str, began: float) -> str | None:
+    """How *job* shows it is not a reading of the print started from *file*
+    at *began*: another name, a finished print, a layer that print has had no
+    time to reach, or nothing at all.  ``None`` when it can be that print's."""
+    names = getattr(job, "print_names", None) or ()
+    percent, layer = getattr(job, "completion", None), getattr(job, "current_layer", None)
+    if names and normalize_job_label(file) not in {normalize_job_label(name) for name in names}:
+        return f"is still showing {fence(names[0])}"
+    if (percent or 0) >= 100:
+        return "is still showing a finished print"
+    if (layer or 0) > 1 and time.time() - began < OUT_OF_SIGHT_S:
+        return f"is still showing layer {layer} of the last print"
+    if not names and percent is None and layer is None:
+        return "doesn't say yet what it is printing"
+    return None
+
+
+def wait_for_its_print(adapter: Any) -> Any:
+    """The printer's first job reading of the print Kiln has just started on
+    it, waited for up to :data:`CATCH_UP_S`.  ``None``, at once, when Kiln
+    has just started none there or nothing is printing.
+
+    No speed is chosen, judged or sent by a reading of the print before.
+    Raises :class:`~kiln.printers.base.PrinterError` (:data:`NOT_SHOWN_YET`),
+    saying what the printer shows, when the wait brings none of its own."""
+    started = _just_started(adapter)
+    if started is None:
+        return None
+    asked = time.time()
+    while (word := _state_word(adapter)) not in _ENDED:
+        if word in _OUT_OF_REACH:
+            so_far: str | None = "isn't answering"
+        else:
+            job = adapter.get_job()
+            so_far = _not_its_own(job, *started)
+            if so_far is None:
+                return job
+        time.sleep(CATCH_UP_LOOK_S)
+        if not 0 <= time.time() - asked < CATCH_UP_S:
+            raise PrinterError(
+                f"the printer {so_far}, so Kiln can't tell which layer {fence(started[0])} is on yet, and it "
+                "changed no speed. Ask again in a minute.",
+                code=NOT_SHOWN_YET,
+            )
+    return None
 
 
 def _given_up(run: RunState) -> bool:
@@ -213,10 +297,15 @@ def _tick(run: RunState, adapter: Any) -> bool:
     job = adapter.get_job()
     run.out_of_reach_since = None
     if run.watching.moved_on(job):
-        run.ended = "the printer is running a different print from the one this schedule was made for"
+        run.ended = (
+            "the printer shows a different print from the one this schedule was started on, so Kiln sets no more "
+            "speeds; to set speeds on the print it shows now, start a schedule again"
+        )
         return False
     if run.watching.compare(job) == DIFFERENT:
         return True  # another name, and nothing yet to say whose: no speed is set on it
+    if word == PrinterStatus.BUSY.value:
+        return True  # still getting ready: the layer it shows can be the last print's
     layer = getattr(job, "current_layer", None)
     if layer is None:
         return True
@@ -272,16 +361,25 @@ def start(
 ) -> RunState:
     """Start running *schedule* against the printer *resolve* returns, in a
     daemon thread.  Refuses (``ScheduleRefused``) a schedule that is not
-    well formed or a printer that is not printing now; the run is pinned to
-    the job the printer reports at this moment."""
+    well formed, a printer that is not printing now and a print that is at
+    its end; the run is pinned to the print the printer shows at this moment,
+    which for one Kiln has just started is that print
+    (:func:`wait_for_its_print`)."""
     segments = parse_segments(schedule)
     adapter = resolve()
+    job = wait_for_its_print(adapter)
     if _state_word(adapter) in _ENDED | _OUT_OF_REACH:
         raise ScheduleRefused("the printer is not printing, so there is nothing to pace")
+    job = adapter.get_job() if job is None else job
+    if (getattr(job, "completion", None) or 0) >= 100:
+        raise ScheduleRefused(
+            "The printer says this print is at 100%, so there is nothing left to pace. If a new print has just "
+            "begun, ask again in a minute."
+        )
     run = RunState(
         segments=segments, printer_name=printer_name, past_the_melt_limit=bool(past_the_melt_limit),
     )
-    run.watching.remember(adapter.get_job())
+    run.watching.remember(job)
     if any(segment.speed_percent != 100 for segment in segments):
         from kiln.ran_as_sliced import SPEED_CHANGED, note
 
@@ -302,6 +400,8 @@ def stop(run: RunState, *, timeout_s: float = 10.0) -> None:
 
 
 __all__ = [
+    "CATCH_UP_S",
+    "NOT_SHOWN_YET",
     "POLL_INTERVAL_S",
     "PRESET_PERCENT",
     "RunState",
@@ -315,4 +415,5 @@ __all__ = [
     "start",
     "stop",
     "takes_presets",
+    "wait_for_its_print",
 ]

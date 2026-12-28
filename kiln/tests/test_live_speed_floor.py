@@ -308,6 +308,25 @@ class TestSchedule:
         finally:
             server.run_speed_schedule(action="stop")
 
+    def test_a_print_kiln_has_just_started_is_judged_on_its_own_file_not_the_one_still_shown(
+        self, sent_by_kiln, monkeypatch,
+    ):
+        from kiln import monitor_twin
+
+        sent_by_kiln(HEADROOM, "yesterday.gcode")
+        sent_by_kiln(NEAR_LIMIT)
+        printer = _Fdm()
+        _doors(monkeypatch, printer)
+        monkeypatch.setattr(runner, "CATCH_UP_LOOK_S", 0.001, raising=False)
+        own, left = printer.get_job, [JobProgress(file_name="yesterday.gcode", completion=100.0, current_layer=6)] * 3
+        printer.get_job = lambda: left.pop() if left else own()
+        monitor_twin.note_print_started("voron", "part.gcode")
+        answer = server.run_speed_schedule(schedule=[{"from_layer": 2, "to_layer": 6, "speed_percent": 300}])
+        try:
+            assert [s["speed_percent"] for s in answer["segments"]] == [100], answer["message"]
+        finally:
+            server.run_speed_schedule(action="stop")
+
     def test_the_runner_sends_a_segments_speed_judged_on_that_segment_alone(self, sent_by_kiln, ceiling):
         sent_by_kiln(HEADROOM)
         ceiling(11.0)

@@ -421,15 +421,17 @@ def live_schedule(adapter: Any) -> dict[str, Any]:
     their heights and the sentence that says each, *said* the lines that
     hold for the whole print.  No step is above the sliced speed.  Raises
     :class:`LivePlanRefused` for a print it cannot plan for and for a plan
-    that did not arrive.
+    that did not arrive.  The running print is the one
+    :func:`kiln.speed_schedule_runner.wait_for_its_print` waits for.
     """
     from kiln.live_speed_floor import flow_of_file, running_print_names
     from kiln.part_outlines import PartOutlinesError, outlines_by_height
     from kiln.printers.base import upload_scan_target
     from kiln.speed_by_height import read_gcode
-    from kiln.speed_schedule_runner import takes_presets
+    from kiln.speed_schedule_runner import takes_presets, wait_for_its_print
     from kiln.step_import import resolve_mesh_input
 
+    wait_for_its_print(adapter)
     names, _record, job, why_not = running_print_names(adapter)
     if why_not:
         raise _live_refused("idle")

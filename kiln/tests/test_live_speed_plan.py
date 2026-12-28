@@ -191,6 +191,25 @@ class TestTheTool:
         runner._tick(run, printer)
         assert printer.presets == ["silent", "standard"] and printer.sent == []
 
+    def test_a_print_kiln_has_just_started_is_planned_for_never_the_one_still_shown(
+        self, sliced_here, asked, door, tmp_path, monkeypatch,
+    ):
+        from kiln import monitor_twin
+
+        last = {"gcode": sliced_here["gcode"], "models": [_box(tmp_path / "yesterday.stl", height=25.0)]}
+        monkeypatch.setattr(
+            "kiln.monitor_twin.printed_files_for", lambda name: last if "yesterday" in str(name) else sliced_here,
+        )
+        monkeypatch.setattr(runner, "CATCH_UP_LOOK_S", 0.001, raising=False)
+        printer = door(_Printer(layer=1))
+        own, left = printer.get_job, [JobProgress(file_name="yesterday.gcode", completion=100.0, current_layer=40)] * 3
+        printer.get_job = lambda: left.pop() if left else own()
+        monitor_twin.note_print_started("fake", "part.gcode")
+        out = server.run_speed_schedule("kiln", printer_name="voron")
+        assert out["success"] is True, out
+        assert asked[0]["part"]["height_mm"] == pytest.approx(10.0) and asked[0]["live"]["from_mm"] == 0.2
+        assert out["segments"][0] == {"from_layer": 21, "to_layer": 40, "speed_percent": 50}
+
     def test_nothing_left_to_slow_starts_nothing_and_says_so(self, sliced_here, asked, door):
         asked.answer = _plan([], ("What is left of this part to print is steady, so Kiln changed nothing.",))
         printer = door(_Printer(layer=3))
