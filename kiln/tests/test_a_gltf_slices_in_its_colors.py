@@ -474,12 +474,18 @@ class TestTheGcodePrintsInTheFilesColors:
     @pytest.mark.parametrize("make", [two_bodies, one_surface])
     @pytest.mark.parametrize("door", ["kiln slice", "slice_model"])
     def test_both_filaments_are_used(self, door, make, tmp_path):
-        import re
+        from kiln.gcode import extruded_mm_per_tool, tool_changes
 
         reply = DOORS[door](make(tmp_path))
 
         assert reply["success"], reply
         assert not reply.get("multicolor_flattened")
         gcode = Path(reply.get("raw_gcode_path") or reply["output_path"]).read_text(errors="replace")
-        assert set(re.findall(r"^T(\d+)", gcode, re.MULTILINE)) == {"0", "1"}
+        # A filament is used when the file prints with it.  The one a print
+        # opens with is selected by a tool line or named in the slicer's own
+        # note, whichever that slicer writes.
+        changes, selected = tool_changes(gcode)
+        assert (changes >= 1, selected) == (True, 2), (changes, selected)
+        laid = extruded_mm_per_tool(gcode)
+        assert len(laid) == 2 and min(laid) > 0, f"plastic laid down per filament, in mm: {laid}"
         assert "#FF0000;#0000FF" in gcode
