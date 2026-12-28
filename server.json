@@ -3,7 +3,7 @@
   "name": "io.github.codeofaxel/kiln",
   "title": "Kiln",
   "description": "Spawn real objects: text to CAD to 3D printing on Bambu Lab, Creality, Prusa or Klipper 3D printers",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "repository": {
     "url": "https://github.com/codeofaxel/Kiln",
     "source": "github"
@@ -22,7 +22,7 @@
     {
       "registryType": "pypi",
       "identifier": "kiln3d",
-      "version": "1.6.3",
+      "version": "1.6.4",
       "runtimeHint": "uvx",
       "packageArguments": [
         {

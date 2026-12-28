@@ -5,6 +5,45 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-28
+
+### Added
+- **Kiln gets your printer's camera ready by itself.** The first time a camera needs the free camera add-on, Kiln adds it and the picture comes on its own.
+- **Klipper and OctoPrint cameras are found without you giving their address.**
+- **What Kiln knows about a part stays with it when you copy, edit or save it: its color, who designed it and its license.**
+- **Signed in, a print of any file tells your account how it ended, not only a print of a saved design.** A print you keep on your own computer stays there.
+- **Signed in, each print Kiln starts remembers which AI app asked for it.** A print no app asked for says that.
+- **Mark a printer as out of use, as well as needing repair, and from the website too.** Kiln stops choosing it until you say it is back.
+- **Kiln is also a Claude plugin, "Kiln for 3D printing".**
+
+### Changed
+- **A printer that does not say whether it is printing is never treated as free, and Kiln tells you why it is waiting.**
+- **A printer that drops off the network mid-print is left alone and never called a failed print, and one that stops itself says why.**
+- **Change a printer's code, key or password and Kiln signs in with the new one right away, no restart.** A login the printer turns down never replaces one that works.
+- **Saving a printer says whether it let Kiln in, turned the code down, or did not answer.**
+- **An emergency stop the printer did not confirm is never called a success.**
+- **In Hermes, Kiln asks you in the chat before it acts.** Terminal commands its agent runs can only read, pause or stop.
+- **Terms of Use and Privacy Policy updated: the fee on a mailed print is 5% or $1, whichever is more, up to $200.**
+
+### Fixed
+- **The bed now turns off when a print ends.**
+- **On Windows, Kiln's bridge connects on more computers.**
+- **A printer that holds one spool gets a one-color file from every slicer, not only PrusaSlicer.** If you told Kiln it feeds more, it goes by your number.
+- **Say "I took it off" and Kiln hears that the bed is clear.**
+- **A Bambu printer Kiln cannot start a print on yet is told so, with what to do, instead of being sent a file it cannot start.**
+- **A Bambu printer that turns a command down says so.**
+- **Kiln keeps two prints apart when a printer drops off and comes back.**
+- **A queued print that went wrong while Kiln watched is not started again by itself.**
+- **Slicing is no longer refused because something is still on the plate.**
+- **From a terminal, the emergency stop, the print watch, the repair mark and the health check find your saved printer.**
+- **An Elegoo printer that is slow to answer when Kiln first connects is waited for.**
+- **A Creality or USB printer that is off shows as offline in your printer list, instead of the whole list failing.**
+- **A file whose parts state their own colors is shown in those colors.**
+- **A design you rename from your computer keeps its new name the next time it goes to your account.**
+
+### Security
+- **A camera reached over the internet must prove whose it is.**
+
 ## [1.6.3] - 2026-12-23
 
 ### Added

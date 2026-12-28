@@ -2,12 +2,12 @@
 
 <!-- mcp-name: io.github.codeofaxel/kiln -->
 
-<!-- kiln-highlights: 1.6.3
-* print again from claude.ai, ChatGPT or your phone: one yes approves the print and says the bed is empty
-* say which slicer to use, or set your favorite once, and Kiln uses it and tells you which one made the file
-* print in several colors on the Bambu H3C, eight more Bambus and the Creality K2 family
-* colored models and PrusaSlicer color projects print in their colors, and a part painted on only some faces keeps its paint
-* no printer yet? ask for a print and have it printed and mailed to you, priced for your country
+<!-- kiln-highlights: 1.6.4
+* your printer's camera gets ready by itself the first time, and the picture just comes
+* a printer that goes quiet is never called finished or free, so Kiln moves nothing while a print may still be running
+* change your printer's code or password and Kiln signs in with the new one right away, no restart
+* what Kiln knows about a part stays with it when you copy, edit or save it: its color, who designed it and its license
+* a printer with one spool gets a one-color file from every slicer, and the bed turns off when a print ends
 kiln-highlights:end -->
 <!-- Installed Kilns read the block above. Update it with each release. -->
 
