@@ -1112,8 +1112,10 @@ class _UtilityToolsPlugin:
                         "for code, with versions, branches, releases and a "
                         "push to the person's Kiln account. A design lives "
                         "only on their computer until it is pushed. Use it "
-                        "from the first minute, without being asked, and say "
-                        "what you did in one plain sentence."
+                        "from the first minute, without being asked, except to "
+                        "send a design to their Kiln account: ask first, unless "
+                        "they turned on automatic saving. Say what you did in "
+                        "one plain sentence."
                     ),
                     "five_moves": [
                         "1. Save a version when something comes out well: "
@@ -1127,14 +1129,14 @@ class _UtilityToolsPlugin:
                         "reply's named.said in one line (it can be renamed). "
                         "merge_design_branches brings a winner back. "
                         "Branching needs a Kiln account, and on a free one the "
-                        "design is pushed first; with no account, a saved "
-                        "version keeps the one that works just as safe.",
+                        "design is pushed first, so ask; with no account, a "
+                        "saved version keeps the one that works just as safe.",
                         "3. Compare before replacing: "
                         "compare_mesh_versions(file_a, file_b) says what "
                         "changed in numbers, diff_design_versions shows the "
                         "source change; say what moved before overwriting.",
-                        "4. Push when the person has an account: "
-                        "cloud_push_branch(design_id, branch_id) sends the "
+                        "4. Offer to push when the person has an account: after "
+                        "their yes, cloud_push_branch(design_id, branch_id) sends the "
                         "history to their Kiln account (cloud_clone_design "
                         "brings it to another computer); no account yet, offer "
                         "one at this moment, once.",

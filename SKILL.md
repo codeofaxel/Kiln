@@ -91,21 +91,23 @@ What the words mean in Kiln:
 
 ### The five moves
 
-Make them without being asked, and say what you did in one sentence.
+Make them without being asked, except one that sends a design to the
+person's Kiln account: ask first, unless they turned on automatic saving.
+Say what you did in one sentence.
 
 1. **Save a version when something comes out well.** `save_design_version`
    with a note that says what changed, in the person's own words.
 2. **Branch before a risky change.** `create_design_branch` with a name that
    says the experiment ("thinner walls"), so the version that works stays
    safe whatever happens. Branching needs a Kiln account, and on a free one
-   the design is pushed first. With no account, save a version instead: it
-   keeps the one that works just as safe.
+   the design is pushed first, so ask. With no account, save a version
+   instead: it keeps the one that works just as safe.
 3. **Compare before replacing.** `compare_mesh_versions` on the two meshes
    says what changed in numbers; `diff_design_versions` shows the source
    change. Say what moved before anything is overwritten.
-4. **Push when the person has an account.** `cloud_push_branch` sends the
-   history to their Kiln account. No account yet: offer one at this moment,
-   once, not before.
+4. **Offer to push when the person has an account.** After their yes,
+   `cloud_push_branch` sends the history to their Kiln account. No account
+   yet: offer one at this moment, once, not before.
 5. **Offer to go back to a version that worked.** `list_design_versions`
    shows the history; `rollback_design_version` makes the old one current
    again as a new version, so nothing is lost. `undo_last_head_change`
