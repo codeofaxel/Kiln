@@ -219,6 +219,16 @@ jobs:
           KILN_TEST_REAL_CAMERA_ADDON: "1"
         run: python -m pytest tests/test_camera_addon_real.py tests/test_installers_own_words.py -q -rs -p no:cacheprovider
 
+      # Python on Windows trusts only the certificates the computer already
+      # holds, so whether the bridge accepts Kiln's servers is asked there.
+      # Prints what Python's own default says beside it; only the bridge's
+      # answer can fail the step, and no network is a printed SKIPPED.
+      - name: The bridge accepts the certificate of Kiln's servers on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 3
+        working-directory: kiln
+        run: python scripts/check_server_certificate.py
+
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
