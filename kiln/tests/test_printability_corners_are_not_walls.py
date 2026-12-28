@@ -340,7 +340,9 @@ def test_the_premise_a_slicer_prints_a_corner_and_leaves_out_a_hairline_fin(tmp_
         part = tmp_path / f"{name}.stl"
         mesh.export(part)
         if not prusa:
-            placed = compose_multicolor_3mf([ColorPart(str(part), extruder=1, name=name)],
+            # A part said to be placed keeps its place on the plate; one with
+            # no place said is moved to the middle of the bed.
+            placed = compose_multicolor_3mf([ColorPart(str(part), extruder=1, name=name, placed=True)],
                                             output_path=str(tmp_path / f"{name}.3mf"))
             assert placed["success"], placed
             part = Path(placed["output_path"])
