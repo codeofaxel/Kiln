@@ -627,6 +627,7 @@ def test_bridge_client_constructs_without_importing_server(monkeypatch, tmp_path
 
     import kiln
     import kiln.bridge_client as bc
+    import kiln.server  # noqa: F401 -- a module loaded below holds the real server, never the stand-in
 
     monkeypatch.setattr(bc, "_STATE_FILE", str(tmp_path / "bridge.state"))
     # Make ``kiln.server`` unimportable, the way a broken install is: None in
