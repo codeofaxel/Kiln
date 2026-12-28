@@ -449,14 +449,29 @@ def connected_app() -> str:
         if is_hosted_multitenant():
             return ""
         word = _app
-        if (
-            not word and surface.get_surface() == "cli"
-            and time.monotonic() - surface.process_started <= _SHELL_WORD_S
-        ):
+        if not word and _a_command_still(surface):
             word = app_from_shell()
     except Exception:  # noqa: BLE001 -- cannot tell names no app
         return ""
     return word if word in APPS else ""
+
+
+def _a_command_still(surface: Any) -> bool:
+    """This process is a terminal command still doing its own work."""
+    return surface.get_surface() == "cli" and time.monotonic() - surface.process_started <= _SHELL_WORD_S
+
+
+def a_persons_own_command() -> bool:
+    """Whether this process is a terminal command that nothing says an app
+    typed: no app's marker is in its environment, nothing names one, and it is
+    neither a service Kiln started nor one still running long after
+    (:data:`_SHELL_WORD_S`).  Never raises."""
+    try:
+        from kiln import surface
+
+        return _a_command_still(surface) and not _set(os.environ, APP_ENV) and not apps_marked_in_shell()
+    except Exception:  # noqa: BLE001 -- cannot tell claims nothing
+        return False
 
 
 def name_the_making_app(word: Any) -> contextvars.Token:

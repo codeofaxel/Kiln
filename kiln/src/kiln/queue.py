@@ -251,6 +251,13 @@ class PrintQueue:
             signoff = handed_to_the_queue((metadata or {}).get("preview_signoff"))
             if signoff is not None:
                 metadata = {**(metadata or {}), "preview_signoff": signoff}
+            # And who asked for it, so the print names them whichever Kiln
+            # runs the queue by then.
+            from kiln import print_asked_from
+
+            asked_from = print_asked_from.now()
+            if asked_from:
+                metadata = {print_asked_from.JOB_KEY: asked_from, **(metadata or {})}
             job = PrintJob(
                 id=job_id,
                 file_name=file_name,

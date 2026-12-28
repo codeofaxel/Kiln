@@ -8888,7 +8888,10 @@ def ingest_watch_cmd(
                 # The dropped file is named, so the rules that read the file
                 # read it on a printer that cannot hand it back.
                 sent_at = time.monotonic()
-                start_result = adapter.start_print(remote_name, local_file_path=str(local_path))
+                from kiln import print_asked_from
+
+                with print_asked_from.asked_by(print_asked_from.WATCHED_FOLDER):
+                    start_result = adapter.start_print(remote_name, local_file_path=str(local_path))
                 code = str(getattr(start_result, "code", "") or "")
                 if not getattr(start_result, "success", False) and code in START_WAIT_CODES:
                     # Held for what the person said about the printer, as the

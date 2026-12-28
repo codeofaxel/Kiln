@@ -14,10 +14,12 @@ What goes up for every print, and all that goes up for a print of no kept
 version: the row's own account id (random, minted here once; never the job
 id, which is often a file's name), the id of the start record Kiln's servers
 made for the print, when they made one (theirs, handed to this computer at
-the start), the ending, who settled it, a failure-vocabulary word, whether
-any plastic was laid before the print ended (yes or no, left out when not
-known), how far it got (a share and a layer number), the machine as a one-way
-code (:func:`kiln.outbound_guard.machine_code`, the same code for the same
+the start), and, when it names that record, the AI app that asked for the
+print, as its word in :data:`kiln.agent_host.APPS`
+(:mod:`kiln.print_asked_from`; left out when no app did), the ending, who
+settled it, a failure-vocabulary word, whether any plastic was laid before
+the print ended (yes or no, left out when not known), how far it got (a share
+and a layer number), the machine as a one-way code (:func:`kiln.outbound_guard.machine_code`, the same code for the same
 machine on this computer, meaningless anywhere else), the printer's model
 word, the material word, what was said of the spools it used
 (:mod:`kiln.print_filaments`: for each filament the file's plastic, and the
@@ -74,6 +76,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Collection
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -97,6 +100,15 @@ _GATHER_S = 3.0
 _WAIT_S = 20.0
 #: The longest an exiting process waits for its gathered push (seconds).
 _EXIT_WAIT_S = 8.0
+
+#: The key the app that asked for a print goes under: one the outbound guard
+#: passes only for a word on Kiln's own list.
+APP_KEY = "agent_app"
+#: The answer's key, and its word, that say the account keeps that app.
+APP_KEPT_KEY, APP_KEPT = "asking_app", "kept"
+#: The setting that says which prints sent before the account kept the app have
+#: been owed to it again: those :func:`asking_app` names an app for.
+APPS_OWED_SETTING, APPS_OWED = "outcome_apps_owed", "recorded starts"
 
 _SYNC_ID = re.compile(r"^[0-9a-f]{32}$")
 _WORD = re.compile(r"^[a-z_]{1,40}$")
@@ -220,6 +232,33 @@ def flush(wait: float = _EXIT_WAIT_S) -> bool:
         return False
 
 
+def asking_app(row: dict[str, Any]) -> str:
+    """The AI app that asked for the print *row*, as its account hears it:
+    named only for a print whose start Kiln's servers recorded, which is what
+    the Privacy Policy says is kept.  ``""`` for any other print, and for one
+    no app asked for."""
+    from kiln.print_asked_from import app_of
+    from kiln.print_consent import as_start_event_id
+
+    return app_of(row.get("asked_from")) if as_start_event_id(row.get("start_event_id")) else ""
+
+
+def _owe_earlier_apps(db: Any, just_sent: Collection[int]) -> None:
+    """The account keeps which app asked for a print: once on this computer,
+    owe it the prints it took before it did, less the ones in *just_sent*, so
+    each goes up again with its app.  Never raises."""
+    try:
+        if db.get_setting(APPS_OWED_SETTING) == APPS_OWED:
+            return
+        db.owe_to_account_again(
+            [row for row in db.prints_an_app_asked_for() if row["id"] not in just_sent and asking_app(row)],
+            because="app",
+        )
+        db.set_setting(APPS_OWED_SETTING, APPS_OWED)
+    except Exception:  # noqa: BLE001 -- the endings are kept either way
+        logger.debug("prints sent before their app was kept were not owed again", exc_info=True)
+
+
 def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     """*row* as it goes to the account: the named fields, nothing else.  A
     print of no kept version sends its ending and what was said of its spools."""
@@ -234,6 +273,9 @@ def account_row(row: dict[str, Any], sync_id: str) -> dict[str, Any]:
     event_id = as_start_event_id(row.get("start_event_id"))
     if event_id:
         out["print_event_id"] = event_id
+    app = asking_app(row)
+    if app:
+        out[APP_KEY] = app
     reached = row.get("reached_plastic")
     if reached in (0, 1):
         out["reached_plastic"] = bool(reached)
@@ -591,6 +633,8 @@ def push_owed(*, db: Any = None, limit: int = MAX_ROWS, wait: float = _WAIT_S) -
     for (row_id, state, failure_mode, was), row in zip(states, payload, strict=True):
         if row["source_job_id"] in named_back or "version_id" in row or "print_event_id" in row:
             db.mark_pushed_to_account(row_id, state, failure_mode, was)
+    if answer.get(APP_KEPT_KEY) == APP_KEPT:
+        _owe_earlier_apps(db, {row_id for row_id, *_state in states})
     after_print_question.keep(answer, db=db)
     told = print_filaments.keep(answer, went_up, db=db)
     return {

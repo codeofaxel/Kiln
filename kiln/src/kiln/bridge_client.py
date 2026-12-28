@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from kiln import plate_yes
+from kiln import plate_yes, print_asked_from
 from kiln.api_device import CLIENT_VERSION_HEADER, client_headers
 from kiln.cli_command import kiln_command
 from kiln.outbound_guard import scrub_relayed
@@ -311,6 +311,11 @@ def handle_relay_request(
     entry does not name, is refused here before anything else runs (no fetch,
     no consent, no tool), with :data:`BRIDGE_REFUSED_CODE` so the server knows
     this computer said no.
+
+    Who asked: the servers' record may name the AI app the print was asked
+    for in, or say it was started on Kiln's own page
+    (:func:`kiln.print_asked_from.relayed`).  The print keeps that word, and
+    names nobody when the record does not, never this process.
     """
     request_id = req.get("request_id")
     tool = str(req.get("tool_name") or "")
@@ -320,11 +325,12 @@ def handle_relay_request(
         logger.warning("bridge: refused a relayed %r call: %s", tool[:64], refusal["message"])
         return {"request_id": request_id, "ok": False, "error": refusal}
     args = dict(raw_args or {})
-    reset = None
+    reset = asking = None
     ran = False
     try:
         token = args.pop("cloud_artifact_token", None)
         authority = args.pop("print_authority", None)
+        asking = print_asked_from.begin(print_asked_from.relayed(authority))
         if tool == "set_printer_model" and (kept := _model_change_kept_here(args)) is not None:
             return {"request_id": request_id, "ok": True, "result": kept}
         if tool == "slice_and_print" and not token:
@@ -378,6 +384,8 @@ def handle_relay_request(
         logger.info("relay tool %r failed: %s", tool, exc)
         return {"request_id": request_id, "ok": False, "error": relayed_failure(exc, tool, ran=ran)}
     finally:
+        if asking is not None:
+            print_asked_from.end(asking)
         if reset is not None:
             from kiln.print_consent import reset_consent
 

@@ -1054,6 +1054,12 @@ def print_identity_at_start(
     is a blank, never a guess, and nothing here can raise into a print.
     """
     out: dict[str, Any] = {}
+    # Which AI app asked for it, known only to the process that starts it.
+    from kiln import print_asked_from
+
+    asked_from = print_asked_from.now()
+    if asked_from:
+        out["asked_from"] = asked_from
     for key in ("version_id", "design_id", "branch_id"):
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():

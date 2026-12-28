@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln import print_signoff, slicer_choice
+from kiln import print_asked_from, print_signoff, slicer_choice
 from kiln.ams_routing import MATERIAL_NOT_LOADED_CODE
 from kiln.bed_leveling import LEVELING_DUE_CODE
 from kiln.cli_command import kiln_command
@@ -989,6 +989,7 @@ class JobScheduler:
         result, error = None, None
         unanswered = False
         watching = print_signoff.watch_for_a_start()
+        asking = print_asked_from.begin(print_asked_from.of_job(job))
         try:
             from kiln.pipelines import reslice_and_print
             from kiln.slicer import owner_asks
@@ -1017,6 +1018,7 @@ class JobScheduler:
         except Exception as exc:  # noqa: BLE001 -- said on the job, never lost
             error = exc
         finally:
+            print_asked_from.end(asking)
             unanswered = print_signoff.start_went_unanswered()
             print_signoff.stop_watching(watching)
         if unanswered and not getattr(result, "success", False):
@@ -1334,10 +1336,12 @@ class JobScheduler:
             if failed_picture and (job.metadata or {}).get("keep_record") is not False:
                 fill["failed_picture"] = failed_picture
         where = printer_name or job.printer_name
-        rest_id = self._queue.submit(
-            file_name=job.file_name, printer_name=where, submitted_by="multi_copy_print",
-            priority=getattr(job, "priority", 0), metadata={**metadata, "fill": fill},
-        )
+        # The rest is whoever's the first of them was, and nobody else's.
+        with print_asked_from.asked_by((job.metadata or {}).get(print_asked_from.JOB_KEY)):
+            rest_id = self._queue.submit(
+                file_name=job.file_name, printer_name=where, submitted_by="multi_copy_print",
+                priority=getattr(job, "priority", 0), metadata={**metadata, "fill": fill},
+            )
         self._event_bus.publish(
             EventType.JOB_QUEUED,
             {"job_id": rest_id, "file_name": job.file_name, "printer_name": where, "copies": int(copies)},
@@ -2219,7 +2223,8 @@ class JobScheduler:
                 }
                 if isinstance((next_job.metadata or {}).get("keep_record"), bool):
                     _ids["keep_record"] = next_job.metadata["keep_record"]
-                result = adapter.start_print(next_job.file_name, **_ids)
+                with print_asked_from.asked_by(print_asked_from.of_job(next_job)):
+                    result = adapter.start_print(next_job.file_name, **_ids)
                 if getattr(result, "code", "") == NEEDS_REPAIR_CODE:
                     # Marked between the pick and the start: the job goes back
                     # in line, untouched, and says why.

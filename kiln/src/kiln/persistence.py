@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from kiln import print_accounts
+from kiln import print_accounts, print_asked_from
 from kiln.failure_vocabulary import (
     ABOUT_THE_MACHINE,
     FAILED_OUTCOMES,
@@ -868,8 +868,8 @@ class KilnDB:
                     f"ALTER TABLE print_outcomes ADD COLUMN {name} TEXT DEFAULT NULL"
                 )
         # The start this print's ending ends, whether any plastic was laid
-        # before it ended, and whose account hears it
-        # (:attr:`START_KEY_COLUMNS`): each NULL when not known.
+        # before it ended, whose account hears it, and which AI app asked for
+        # it (:attr:`START_KEY_COLUMNS`): each NULL when not known.
         for name, sql_type in self.START_KEY_COLUMNS.items():
             if name not in columns:
                 self._conn.execute(
@@ -1298,7 +1298,8 @@ class KilnDB:
                     start_event_id      TEXT DEFAULT NULL,
                     reached_plastic     INTEGER DEFAULT NULL,
                     account_at_start    TEXT DEFAULT NULL,
-                    account_sent_to     TEXT DEFAULT NULL
+                    account_sent_to     TEXT DEFAULT NULL,
+                    asked_from          TEXT DEFAULT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_print_outcomes_printer
                     ON print_outcomes(printer_name);
@@ -3221,12 +3222,15 @@ class KilnDB:
     #: ``account_at_start``: whose the print is, written as the row is made
     #: and never changed; ``account_sent_to``: the accounts the row was sent
     #: to, apart by spaces.  Both are :mod:`kiln.print_accounts`' and are kept
-    #: on this computer.
+    #: on this computer.  ``asked_from``: which AI app asked for the print, or
+    #: how it came to start, written as the row is made and never changed
+    #: (:mod:`kiln.print_asked_from`).
     START_KEY_COLUMNS = {
         "start_event_id": "TEXT",
         "reached_plastic": "INTEGER",
         "account_at_start": "TEXT",
         "account_sent_to": "TEXT",
+        "asked_from": "TEXT",
     }
     #: How much plastic a print used (:mod:`kiln.material_used`): the grams,
     #: where the figure came from, the filament it is for, and a JSON list
@@ -3412,6 +3416,7 @@ class KilnDB:
         # Read before the lock: it looks a locked design up.  Only a row made
         # below takes it, and it is the one place a row is made.
         whose = print_accounts.whose(outcome, started=outcome_val == "pending")
+        asked_from = print_asked_from.for_row(outcome.get("asked_from"), started=outcome_val == "pending")
         already_with = print_accounts.already_with(outcome)
 
         with self._write_lock:
@@ -3484,9 +3489,9 @@ class KilnDB:
                         notes, agent_id, determined_by, print_error, created_at,
                         version_id, design_id, branch_id, machine_fingerprint,
                         printer_model, nozzle_diameter_mm, ended_at, account_sync_id,
-                        note_by, kept, account_at_start, account_sent_to)
+                        note_by, kept, account_at_start, account_sent_to, asked_from)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                               ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         outcome["job_id"],
                         outcome["printer_name"],
@@ -3508,6 +3513,7 @@ class KilnDB:
                         outcome.get("kept") if outcome.get("kept") == "local" else None,
                         whose,
                         already_with,
+                        asked_from,
                     ),
                 )
                 self._conn.commit()
@@ -3735,8 +3741,9 @@ class KilnDB:
         this cheaply: the version and design being printed (when the
         caller named them), the machine's fingerprint and model, and the
         nozzle in it.  Its ``lineage_id``, the slice being printed, helps say
-        whose the print is (:func:`kiln.print_accounts.whose`).  Any other key
-        is ignored.
+        whose the print is (:func:`kiln.print_accounts.whose`), and its
+        ``asked_from`` which AI app asked for it
+        (:mod:`kiln.print_asked_from`).  Any other key is ignored.
         """
         row: dict[str, Any] = {
             "job_id": job_id,
@@ -3747,7 +3754,7 @@ class KilnDB:
             "agent_id": "auto",
             "notes": "opened at print start; outcome not yet known",
         }
-        for name in (*self.PRINT_OUTCOME_IDENTITY_COLUMNS, "lineage_id"):
+        for name in (*self.PRINT_OUTCOME_IDENTITY_COLUMNS, "lineage_id", "asked_from"):
             if identity and identity.get(name) not in (None, ""):
                 row[name] = identity[name]
         try:
@@ -4770,6 +4777,31 @@ class KilnDB:
             for row_id, sync_id in sent.items():
                 if self._conn.execute("SELECT 1 FROM print_outcomes WHERE id = ?", (row_id,)).fetchone() is None:
                     self._owe_forgets([("print", sync_id, account)])
+            self._conn.commit()
+
+    def prints_an_app_asked_for(self) -> list[dict[str, Any]]:
+        """Every print sent to an account before whose row names the AI app
+        that asked for it (:mod:`kiln.print_asked_from`)."""
+        marks = ",".join("?" for _ in print_asked_from.NO_APP_ASKED)
+        rows = self._conn.execute(
+            f"SELECT * FROM print_outcomes WHERE account_pushed_state IS NOT NULL AND asked_from <> '' "
+            f"AND asked_from NOT IN ({marks})",
+            print_asked_from.NO_APP_ASKED,
+        ).fetchall()
+        return [self._outcome_row_to_dict(row) for row in rows]
+
+    def owe_to_account_again(self, rows: Iterable[dict[str, Any]], *, because: str) -> None:
+        """Owe *rows* to their account once more, though nothing about their
+        endings changed: *because* takes the place of the ending in what each
+        was last taken as.  What the account holds of a row's note stays
+        known, and a row whose state moved since it was read is left alone."""
+        with self._write_lock:
+            for row in rows:
+                was = str(row.get("account_pushed_state") or "")
+                self._conn.execute(
+                    "UPDATE print_outcomes SET account_pushed_state = ? WHERE id = ? AND account_pushed_state = ?",
+                    (because + was[was.find("|"):] if "|" in was else because, row["id"], was),
+                )
             self._conn.commit()
 
     def print_of_account(self, row_id: int, account: str) -> dict[str, Any] | None:
