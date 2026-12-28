@@ -152,6 +152,22 @@ def test_the_tool_doors_reading_of_the_printer(status, expected) -> None:
     assert _one_feed_reader(_Printer(status), None)() is expected
 
 
+def test_a_count_the_owner_gave_outranks_a_changer_kiln_cannot_see(monkeypatch) -> None:
+    """A printer Kiln sees no filament changer on, whose owner said it
+    prints several filaments by itself, is not read as holding one spool."""
+    from kiln import printer_feeds as feeds_mod
+    from kiln.plugins.slicer_tools import _one_feed_reader
+
+    printer = _Printer(none_status("test printer:reported"))
+    printer._kiln_registered_name = "the-voron"
+    monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda machine: 4 if machine == "the-voron" else None)
+    assert _one_feed_reader(printer, None)() is False
+    monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda machine: 1)
+    assert _one_feed_reader(printer, None)() is True
+    monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda machine: None)
+    assert _one_feed_reader(printer, None)() is True
+
+
 def test_every_tool_door_hands_the_slice_that_reading() -> None:
     import inspect
 
