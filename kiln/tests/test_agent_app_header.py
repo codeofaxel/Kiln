@@ -420,19 +420,21 @@ def _guide_names(path) -> set[str]:
 def test_the_agent_guides_name_exactly_the_apps_kiln_knows():
     """The guide tells an agent which names to use; a name Kiln does not
     know is recorded as "other", and an app Kiln learns later must reach
-    the guide.  Both copies of the guide say the same."""
+    the guide.  The guide packaged for Hermes sends its agent to no
+    terminal, so it names no app to say there."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    guides = [root / "SKILL.md", root / "plugins" / "hermes" / "skills" / "kiln" / "SKILL.md"]
-    if not all(guide.is_file() for guide in guides):
+    guide = root / "SKILL.md"
+    packaged = root / "plugins" / "hermes" / "skills" / "kiln" / "SKILL.md"
+    if not (guide.is_file() and packaged.is_file()):
         pytest.skip("the agent guides are not in this copy of Kiln (an installed package)")
     wanted = set(agent_host.APPS) - _NEVER_IN_A_TERMINAL
-    for guide in guides:
-        assert _guide_names(guide) == wanted, guide
-        text = " ".join(guide.read_text(encoding="utf-8").split())
-        assert f"set `{agent_host.APP_ENV}` on each command" in text
-        assert "This is not optional." in text
+    assert _guide_names(guide) == wanted, guide
+    text = " ".join(guide.read_text(encoding="utf-8").split())
+    assert f"set `{agent_host.APP_ENV}` on each command" in text
+    assert "This is not optional." in text
+    assert agent_host.APP_ENV not in packaged.read_text(encoding="utf-8")
     assert _NEVER_IN_A_TERMINAL <= set(agent_host.APPS)
     for name in wanted:
         assert agent_host.app_from_shell({agent_host.APP_ENV: name}) == name
