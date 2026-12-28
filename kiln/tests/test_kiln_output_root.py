@@ -43,6 +43,7 @@ NOT_A_SAVE_LOCATION = {
     "persistence.py::<module>": "the test run's own database",
     "print_keeping.py::picture_roots": "where Kiln deletes plate pictures it recorded making; each is saved in kiln_temp_dir()",
     "dev_home_guard.py::protect": "reads where the temp folder is, to judge whether a home is scratch",
+    "kept_on_print.py::_in_the_temp_folder": "reads where the temp folder is, to judge whether a printed file lies in it; the file it keeps is saved in the design library",
     "plugins/gcode_validation_tools.py::register.validate_print_quality": "checks where a caller-named path may point",
     "plugins/marketplace_tools.py::register.download_model": "checks where a caller-named path may point",
     "plugins/monitoring_tools.py::register.monitor_print_vision": "checks where a caller-named path may point",

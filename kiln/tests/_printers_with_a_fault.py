@@ -84,12 +84,17 @@ class Printer:
         listener.settimeout(0.05)
         self.port = listener.getsockname()[1]
         self._listener = listener
-        threading.Thread(target=self._accept, args=(listener,), daemon=True).start()
+        self._accepting = threading.Thread(target=self._accept, args=(listener,), daemon=True)
+        self._accepting.start()
 
     def _shut(self) -> None:
         listener, self._listener = self._listener, None
         if listener is not None:
             listener.close()
+            # A thread waiting on the listener keeps its port taken until the
+            # wait ends, so the port is free, and nothing more is let in, only
+            # once that thread is done.
+            self._accepting.join()
         held, self._held = self._held, []
         for conn in held:
             with contextlib.suppress(OSError):

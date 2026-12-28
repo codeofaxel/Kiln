@@ -807,11 +807,25 @@ class TestAPlateOrcaWillNotMoveIsRefusedInPlainWords:
         assert "move the part in from the bed edge" in str(info.value)
 
     def test_an_stl_keeps_the_verbatim_report(self, tmp_path):
+        """An STL has no placement to name: the refusal says the part does
+        not fit, and the slicer's own report is in the reply's ``detail``."""
+        from kiln.plain_words import reworded, said
+        from kiln.slicer import REFUSED_DOES_NOT_FIT, SlicerRefusal
+
+        orca_said = "no object is fully inside the print volume"
         fake = SimpleNamespace(path="/x/OrcaSlicer", name="orcaslicer", version="OrcaSlicer-2.3.2:")
         with patch("kiln.slicer.find_slicer", return_value=fake), \
-             patch("kiln.slicer.run_program.run", return_value=_completed(206, stderr="no object is fully inside the print volume")), \
-             pytest.raises(SlicerError, match="It said: no object is fully inside the print volume"):
+             patch("kiln.slicer.run_program.run", return_value=_completed(206, stderr=orca_said)), \
+             pytest.raises(SlicerRefusal) as info:
             slice_file(_write_cube(str(tmp_path / "cube.stl")), output_dir=str(tmp_path / "out"))
+        refused = info.value
+        assert (refused.kind, refused.code) == (REFUSED_DOES_NOT_FIT, "DOES_NOT_FIT")
+        sentence = str(refused)
+        assert sentence.startswith("OrcaSlicer refused to slice: the part does not fit in the space this print has")
+        assert "split it into parts that fit" in sentence and "exactly where it was placed" not in sentence
+        assert orca_said not in sentence
+        message, detail = reworded(f"Kiln couldn't slice: {said(refused)}.", refused)
+        assert sentence in message and detail == orca_said
 
 
 class TestSupportPlanKeysCross:

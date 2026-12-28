@@ -13,6 +13,7 @@ import pytest
 
 from kiln import print_doors
 from kiln.bed_leveling import BedLevelManager, LevelingPolicy, leveling_command_refusal
+from kiln.printers.base import PrinterState, PrinterStatus
 
 REFUSED = [
     "M24",
@@ -62,8 +63,10 @@ def manager(tmp_path):
 
 
 def _adapter():
+    """A printer that reports it is connected and free."""
     adapter = MagicMock()
     adapter.get_bed_mesh.return_value = None
+    adapter.get_state.return_value = PrinterState(connected=True, state=PrinterStatus.IDLE)
     return adapter
 
 

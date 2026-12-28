@@ -35,6 +35,7 @@ from kiln.printers.base import PrintResult
 from kiln.spool_said import from_bambu_tray, from_person, from_spoolman
 from tests.test_learned_print_time import _Adapter, _row, kiln_env  # noqa: F401
 from tests.test_outcome_courier import sent, signed_in  # noqa: F401
+from tests.test_prints_several_filaments_by_itself import _block, records  # noqa: F401
 
 from .test_filament_handling import bambu  # noqa: F401
 from .test_spool_usage import machine  # noqa: F401
@@ -255,9 +256,12 @@ def test_an_octoprint_with_filament_manager_names_its_selected_spool():
 @pytest.mark.parametrize(("model", "loaded", "said"), [
     ("prusa_mk4", "PETG", {"from": "prusa", "material": "PETG"}), ("prusa_mk4", "---", None), ("prusa_xl", "PETG", None),
 ])
-def test_a_one_filament_prusa_names_the_plastic_it_has_loaded(model, loaded, said):
+def test_a_one_filament_prusa_names_the_plastic_it_has_loaded(model, loaded, said, records):
     from kiln.printers.prusalink import PrusaLinkAdapter
 
+    # Kiln's record of each model, in hand: the MK4 prints one filament, the
+    # XL one as sold and up to five as its owner fits heads.
+    records.update(prusa_mk4=_block(1), prusa_xl=_block(1, most=5))
     host = "http://prusa.local"
     adapter = PrusaLinkAdapter(host=host, api_key="k")
     adapter._printer_model = model

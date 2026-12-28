@@ -56,6 +56,8 @@ UNGATED_METHODS: dict[str, str] = {
     # Kiln's own plumbing: connections, credentials, local settings and files.
     "connect": "Kiln's own connection",
     "disconnect": "Kiln's own connection",
+    "read_facts": "which printer type this is and the address Kiln reads it at, as Kiln holds them; no machine is asked",
+    "forget_last_failure": "Kiln's own connection: drops the wait a failed try started; no machine is asked",
     "update_credentials": "a local setting",
     "take_saved_login": "a local setting: the login saved for this printer, used from the next request on",
     "set_safety_profile": "a local setting",

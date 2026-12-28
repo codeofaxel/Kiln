@@ -622,18 +622,31 @@ class TestBundledProfilesActuallySlice:
 
     @pytest.mark.slow
     def test_every_prusaslicer_profile_in_the_bundle(self, tmp_path) -> None:
-        """The wider net: any profile we tell users to slice with must slice."""
+        """The wider net: any profile we tell users to slice with must slice.
+
+        A printer that starts only a file its maker's slicer made is the one
+        exception: PrusaSlicer named for it is refused with that reason, and
+        no file is written.
+        """
+        from kiln.maker_slicer import NEEDS_MAKER_SLICER
         from kiln.slicer_profiles import get_slicer_profile, list_slicer_profiles
 
-        failed = []
+        failed, sliced, sent_to_maker = [], [], []
         for pid in list_slicer_profiles():
             if get_slicer_profile(pid).slicer != "prusaslicer":
                 continue
             try:
                 assert os.path.getsize(self._slice(pid, tmp_path / pid)) > 0
+                sliced.append(pid)
             except Exception as exc:  # noqa: BLE001
+                if getattr(exc, "code", None) == NEEDS_MAKER_SLICER:
+                    assert not list((tmp_path / pid / "out").glob("*.gcode")), f"{pid}: refused, and a file was written"
+                    sent_to_maker.append(pid)
+                    continue
                 failed.append(f"{pid}: {str(exc)[:80]}")
         assert not failed, "bundled profiles that cannot slice:\n" + "\n".join(failed)
+        assert sliced, "no bundled profile was sliced"
+        assert len(sent_to_maker) < len(sliced), f"most profiles were sent to another slicer: {sent_to_maker}"
 
 
 # ---------------------------------------------------------------------------

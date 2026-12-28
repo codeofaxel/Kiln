@@ -1248,7 +1248,7 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
             kind=kind, code="NOZZLE_CANNOT_REACH", slicer=slicer_name,
         )
     if kind == REFUSED_DOES_NOT_FIT:
-        return _does_not_fit(slicer_name)
+        return _does_not_fit(slicer_name, said)
     if kind == REFUSED_LAYER_TOO_TALL:
         return _layer_too_tall(slicer_name)
     if kind == REFUSED_FILAMENT_PLATE:
@@ -1260,14 +1260,18 @@ def _orca_refusal(slicer_name: str, returncode: int, said: str) -> SlicerRefusal
     return None
 
 
-def _does_not_fit(slicer_name: str) -> SlicerRefusal:
+def _does_not_fit(slicer_name: str, said: str) -> SlicerRefusal:
     """The refusal of a part bigger than the printer it was sliced for, in the
-    person's terms, whichever slicer gave it."""
-    return SlicerRefusal(
+    person's terms, whichever slicer gave it.  What the slicer *said* is kept
+    as the refusal's ``program_said``, for the reply's ``detail``
+    (:func:`kiln.plain_words.reworded`)."""
+    refusal = SlicerRefusal(
         f"{slicer_name} refused to slice: the part does not fit in the space this print has, side to side "
         f"or in height. Make it smaller, turn it, or split it into parts that fit, and slice again.",
         kind=REFUSED_DOES_NOT_FIT, code="DOES_NOT_FIT", slicer=slicer_name,
     )
+    refusal.program_said = str(said or "").strip()[:500]  # type: ignore[attr-defined]
+    return refusal
 
 
 def _layer_too_tall(slicer_name: str) -> SlicerRefusal:
@@ -5598,7 +5602,7 @@ def _slice_with_slic3r(
         if dict(_ORCA_REFUSAL_WORDS)[REFUSED_LAYER_TOO_TALL].search(reason):
             raise _layer_too_tall(os.path.basename(slicer.path))
         if "outside of the print volume" in reason:
-            raise _does_not_fit(os.path.basename(slicer.path))
+            raise _does_not_fit(os.path.basename(slicer.path), reason)
         raise slicer_stopped(0, reason)
 
     _note_unstated_color(out_file, one_color)

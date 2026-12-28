@@ -359,13 +359,16 @@ def begin(tool: str, arguments: Any) -> Call | None:
 def _part(named: str) -> Known:
     """What is known of the part an argument names: a file here, or a make
     still on Kiln's servers."""
-    path = os.path.expanduser(named)
-    if os.path.isfile(path):
-        return of_file(path)
     from kiln.print_lineage import _hosted
     from kiln.served_makes import part_noted
 
-    if _hosted():
+    hosted = _hosted()
+    # On the shared server a home-folder path names the server's own home,
+    # which is no caller's: the name is read as typed.
+    path = named if hosted else os.path.expanduser(named)
+    if os.path.isfile(path):
+        return of_file(path)
+    if hosted:
         return Known()
 
     return of_dict(part_noted(named))

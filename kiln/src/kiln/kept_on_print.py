@@ -181,7 +181,7 @@ def _save(part: str, shas: list[str]) -> dict[str, Any] | None:
     from kiln.design_recipe import create_recipe, save_recipe
     from kiln.held_versions import file_sha256, holding, identity
     from kiln.plugins.version_tools import _design_dir, _ensure_design_dir
-    from kiln.version_numbers import reserve_version_number
+    from kiln.version_numbers import numbers_lock, reserve_version_number
 
     with _one_at_a_time():
         if holding(shas):
@@ -197,8 +197,11 @@ def _save(part: str, shas: list[str]) -> dict[str, Any] | None:
             recipe.design_id = design_id
             recipe.stl_path = part
             recipe.provenance = provenance
-            recipe.version = reserve_version_number(folder)
-            save_recipe(recipe, folder)
+            # Held from taking the version's number until its file is
+            # written, and let go before a failed save's folder is removed.
+            with numbers_lock(folder):
+                recipe.version = reserve_version_number(folder)
+                save_recipe(recipe, folder)
             if file_sha256(recipe.stl_path) != shas[0]:
                 raise OSError("the file changed while it was being kept")
         except BaseException:

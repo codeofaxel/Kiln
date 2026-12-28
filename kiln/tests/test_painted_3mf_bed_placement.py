@@ -345,14 +345,13 @@ class TestPreSliceBedGate:
 
 
 class TestStderrSurfaced:
-    def test_exit_zero_no_output_reports_stderr(self, tmp_path):
+    @staticmethod
+    def _wrote_nothing(tmp_path, stderr: str) -> SlicerError:
+        """What ``slice_file`` raises when the slicer exits 0, writes no
+        file and says *stderr*."""
         stl = tmp_path / "m.stl"
         stl.write_bytes(b"solid m\nendsolid m\n")
-        mock_run = MagicMock(
-            returncode=0,
-            stdout="",
-            stderr="All objects are outside of the print volume.\n",
-        )
+        mock_run = MagicMock(returncode=0, stdout="", stderr=stderr)
         from kiln.slicer import SlicerInfo
 
         with patch(
@@ -360,7 +359,28 @@ class TestStderrSurfaced:
             return_value=SlicerInfo(path="/fake/prusa-slicer", name="prusa-slicer"),
         ), patch("subprocess.run", return_value=mock_run), pytest.raises(SlicerError) as exc:
             slice_file(str(stl), output_dir=str(tmp_path))
-        assert "outside of the print volume" in str(exc.value)
+        return exc.value
+
+    def test_exit_zero_no_output_reports_stderr(self, tmp_path):
+        """A part outside the print volume is refused in plain words, and
+        the slicer's own sentence is in the reply's ``detail``."""
+        from kiln.plain_words import reworded, said
+        from kiln.slicer import REFUSED_DOES_NOT_FIT, SlicerRefusal
+
+        slicer_said = "All objects are outside of the print volume."
+        refused = self._wrote_nothing(tmp_path, slicer_said + "\n")
+        assert isinstance(refused, SlicerRefusal)
+        assert (refused.kind, refused.code) == (REFUSED_DOES_NOT_FIT, "DOES_NOT_FIT")
+        sentence = str(refused)
+        assert sentence.startswith("prusa-slicer refused to slice: the part does not fit in the space this print has")
+        assert "split it into parts that fit" in sentence and "outside of the print volume" not in sentence
+        message, detail = reworded(f"Kiln couldn't slice: {said(refused)}.", refused)
+        assert sentence in message and detail == slicer_said
+
+    def test_exit_zero_no_output_says_a_reason_kiln_has_no_words_for(self, tmp_path):
+        slicer_said = "The supplied settings will cause an empty print."
+        stopped = self._wrote_nothing(tmp_path, slicer_said + "\n")
+        assert str(stopped) == f"The slicer finished without writing a file. It said: {slicer_said}"
 
 
 # ---------------------------------------------------------------------------

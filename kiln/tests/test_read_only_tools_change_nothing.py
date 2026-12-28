@@ -171,6 +171,37 @@ def test_asking_which_version_a_file_is_keeps_no_record_of_the_file(tmp_path, mo
     assert kept == []
 
 
+def test_asking_which_way_up_a_part_stands_without_turning_it_writes_nothing(tmp_path, monkeypatch) -> None:
+    """``show_on_stage`` asks with ``may_turn`` off: whatever the answer, no
+    note is written, no copy is made and the file is not rewritten."""
+    from kiln import _pro_arrival_pose_bridge as bridge
+    from kiln import arrival, arrival_pose
+    from kiln.served_answer import Miss
+
+    written: list[str] = []
+    monkeypatch.setattr(arrival, "_write", lambda note, body: written.append(note))
+    monkeypatch.setattr(arrival_pose, "turn_file", lambda path, turn: written.append(path))
+    monkeypatch.setattr(arrival_pose, "measure_file", lambda path: {"poses": []})
+    part = tmp_path / "part.stl"
+    part.write_text("solid part\nendsolid part\n")
+    stands = bridge.Verdict("keep", "+Z", None, "It stands as it arrived.")
+    answers = [
+        (bridge.Verdict("turn", "+Y", {"x": 90.0, "y": 0.0, "z": 0.0}, "It arrived on its back."), None),
+        (stands, None),
+        (bridge.Verdict("unsure", None, None, "Kiln could not tell which way up it goes."), None),
+        (None, Miss("offline")),
+    ]
+    monkeypatch.setattr(bridge, "judge", lambda facts: (stands, None))
+    arrival_pose.stand_up(str(part))
+    assert written == [str(part) + arrival.NOTE_SUFFIX]  # the note a door that may turn the file keeps
+    written.clear()
+    for answer in answers:
+        monkeypatch.setattr(bridge, "judge", lambda facts, answer=answer: answer)
+        arrival_pose.stand_up(str(part), may_turn=False)
+    assert written == []
+    assert [found.name for found in tmp_path.iterdir()] == ["part.stl"]
+
+
 # --- Each rule can fail ------------------------------------------------------
 
 

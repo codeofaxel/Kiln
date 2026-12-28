@@ -739,6 +739,13 @@ DECIDED: dict[str, str] = {
         "already chose, persisting the stop record under it so a stop stays "
         "a stop; the person's own rename, applied."
     ),
+    "kiln.server._follow_saved_logins: printer command take_saved_login": (
+        "a login saved for a printer from another Kiln process on this "
+        "computer (a terminal beside an app): this process signs in with the "
+        "code, key or password the person already saved.  The printer is only "
+        "read, to see whether it takes that login; no record is written, and "
+        "a login that works is kept while the printer turns the saved one down."
+    ),
     "kiln.signin_offer.claim: store write _write_ledger": (
         "Kiln notes that it already offered to sign the person in, so it does "
         "not offer again on every answer."
@@ -920,6 +927,25 @@ DECIDED: dict[str, str] = {
         "asks which saved version a file is a print of with keep_foreign off, "
         "so the branch that would keep a record of an unknown file is never "
         "taken (pinned in test_read_only_tools_change_nothing.py)."
+    ),
+    "kiln.fulfillment_service.file_to_price: store write _write": (
+        "a model that arrived lying down is priced standing: the turned copy "
+        "is kept in Kiln's own temporary folder, and Kiln's note of where the "
+        "model came from and which way up it stands is written beside that "
+        "copy.  The file the person named is only read and nothing is written "
+        "beside it (pinned in test_quote_stands_the_model_up.py)."
+    ),
+    "kiln.arrival.carry: store write _write": (
+        "gives the copy Kiln just made of a model the model's own note of "
+        "where it came from, written beside the copy, so the copy says what "
+        "the model says; the model the person named, and the note beside it, "
+        "are only read."
+    ),
+    "show_on_stage: store write _write": (
+        "asks which way up the part stands with may_turn off, so the branches "
+        "that turn the file, write a turned copy or keep a note beside it are "
+        "never taken; the answer rides on the reply (pinned in "
+        "test_read_only_tools_change_nothing.py)."
     ),
 }
 

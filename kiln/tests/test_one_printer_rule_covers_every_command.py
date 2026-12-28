@@ -221,6 +221,20 @@ def test_an_ungated_command_is_never_asked_about(name, another_machine_is_driven
     assert engagement.check_command(inst, name) is None
 
 
+@pytest.mark.parametrize("name", ["read_facts", "forget_last_failure"])
+def test_what_a_failed_read_runs_starts_no_work_with_the_printer(name, monkeypatch):
+    """A status read that cannot reach its printer says where Kiln reads it,
+    and a login saved again drops the wait the last failure started.  Neither
+    asks the machine anything, so neither makes it the printer Kiln is
+    working with."""
+    from kiln.printers.moonraker import MoonrakerAdapter
+
+    monkeypatch.setattr(engagement, "_multi_machine_tier", lambda: False)
+    assert engagement.current() is None
+    getattr(MoonrakerAdapter(host="http://10.0.0.99"), name)()
+    assert engagement.current() is None
+
+
 @pytest.mark.parametrize(
     ("action", "says"),
     [
