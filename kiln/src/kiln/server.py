@@ -17541,6 +17541,30 @@ def _names_asked_for(printer_names: list[str] | str) -> list[str] | None:
     return names
 
 
+def _unopened_printer_row() -> dict[str, Any]:
+    """The row of the active printer when Kiln could not open it: a USB
+    printer that is unplugged or whose port another program is using, or a
+    networked Creality printer whose control service does not answer.
+
+    The fields :meth:`kiln.registry.PrinterRegistry.get_fleet_status` gives a
+    printer that did not answer, filled in from its saved settings.
+    """
+    saved_name, entry = _active_config_printer()
+    machine = _saved_entry_machine(entry)
+    return {
+        "name": saved_name or "default",
+        "backend": machine.name if machine is not None else _PRINTER_TYPE,
+        "model": (machine.declared_printer_model() if machine is not None else None) or _PRINTER_MODEL or None,
+        "site": "",
+        "connected": False,
+        "state": PrinterStatus.OFFLINE.value,
+        "tool_temp_actual": None,
+        "tool_temp_target": None,
+        "bed_temp_actual": None,
+        "bed_temp_target": None,
+    }
+
+
 def _several_printers_read(
     printer_names: list[str] | str, *, by_site: bool, asked_through: str
 ) -> dict:
@@ -17552,16 +17576,23 @@ def _several_printers_read(
     is the fleet view: a plan without it gets the list and one note
     (:func:`_printers_listed_without_fleet_view`) and no printer is asked
     anything.  If no printers are registered yet, the current adapter (from
-    env config) is auto-registered as "default".
+    env config) is auto-registered as "default"; one that cannot be opened
+    is listed as offline (:func:`_unopened_printer_row`).
     """
     try:
         registry = _get_registry()
+        unopened: dict[str, Any] | None = None
         # Auto-register the env-configured adapter if registry is empty
         if registry.count == 0:
-            with contextlib.suppress(RuntimeError):  # no adapter configured
+            try:
                 registry.register("default", _get_adapter())
+            except RuntimeError:  # no adapter configured
+                pass
+            except PrinterError as exc:
+                logger.warning("Could not open the saved printer: %s", _sanitize_log_msg(str(exc)))
+                unopened = _unopened_printer_row()
 
-        if registry.count == 0:
+        if registry.count == 0 and unopened is None:
             empty: dict[str, Any] = {
                 "success": True,
                 "printers": [],
@@ -17579,7 +17610,7 @@ def _several_printers_read(
                 code="VALIDATION_ERROR",
             )
 
-        set_up = registry.list_machines()
+        set_up = registry.list_machines() if unopened is None else [unopened["name"]]
         if len(set_up) > 1:
             listed = _printers_listed_without_fleet_view(asked_through)
             if listed is not None:
@@ -17604,7 +17635,7 @@ def _several_printers_read(
                 )
             wanted = listed_as
 
-        status = registry.get_fleet_status(names=wanted)
+        status = registry.get_fleet_status(names=wanted) if unopened is None else [unopened]
         # Printers reply in any order; the answer keeps the order asked
         # for, or the list's own order for every printer.
         place = {name: at for at, name in enumerate(set_up if wanted is None else wanted)}
