@@ -426,6 +426,7 @@ def live_schedule(adapter: Any) -> dict[str, Any]:
     """
     from kiln.live_speed_floor import flow_of_file, running_print_names
     from kiln.part_outlines import PartOutlinesError, outlines_by_height
+    from kiln.plain_words import sentence
     from kiln.printers.base import upload_scan_target
     from kiln.speed_by_height import read_gcode
     from kiln.speed_schedule_runner import CannotBePaced, on_its_layer, takes_presets, wait_for_its_print
@@ -438,7 +439,7 @@ def live_schedule(adapter: Any) -> dict[str, Any]:
     try:
         job = on_its_layer(adapter, job)
     except CannotBePaced as exc:
-        raise LivePlanRefused(str(exc)) from None
+        raise LivePlanRefused(sentence(exc)) from None
     files = _printed_files(names)
     if files is None:
         raise _live_refused("not_sliced_here")
