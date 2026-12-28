@@ -19,12 +19,10 @@ the layer of, are refused before anything is said to run
 schedule ended, with the reason.  A printer that counts its layers itself has
 none to say before the first one begins, and is waited for.
 
-For a print's first seconds a printer can go on showing the one before it:
-its name, its progress, its last layer.  Kiln's record of the print it has
-just started says which print that is, so a schedule asked for then begins
-once the printer shows it, or is refused with the reason
-(:func:`wait_for_its_print`).  A printer still getting ready is sent no
-speed.
+A schedule asked for just after Kiln starts a print begins once the printer
+shows that print, as Kiln's record of the start names it, or is refused with
+the reason (:func:`wait_for_its_print`).  A printer still getting ready is
+sent no speed.
 
 Nothing here decides a speed.  A segment's value is sent as it was given:
 through the Bambu adapter's preset when the printer takes only presets,
@@ -417,7 +415,7 @@ def _tick(run: RunState, adapter: Any) -> bool:
     if run.watching.compare(job) == DIFFERENT:
         return True  # another name, and nothing yet to say whose: no speed is set on it
     if word == PrinterStatus.BUSY.value:
-        return True  # still getting ready: the layer it shows can be the last print's
+        return True  # still getting ready: no speed is sent
     layer = getattr(job, "current_layer", None)
     if layer is None:
         return not _lost_its_layer(run)

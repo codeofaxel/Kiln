@@ -106,7 +106,7 @@ def test_the_skill_is_the_repo_skill_outside_its_hermes_sections() -> None:
     drifted = [name for name in repo if name not in HERMES_OWN and packaged[name] != repo[name]]
     assert not drifted, (
         f"plugins/hermes/skills/kiln/SKILL.md drifted from SKILL.md in {drifted}; copy "
-        "those sections over (a symlink would leave the package folder, which Hermes refuses)"
+        "those sections over"
     )
 
 

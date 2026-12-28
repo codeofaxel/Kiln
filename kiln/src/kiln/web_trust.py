@@ -4,10 +4,8 @@ The bridge's connections, Kiln's ``urllib`` calls to its own servers and to
 public sites, and the pictures it fetches check the certificate against two
 lists together: the one this computer keeps, and the one the ``certifi``
 package carries.  Kiln's ``requests`` and ``httpx`` calls do not come through
-here and use the ``certifi`` list alone.  On Windows, Python sees only the certificates the
-computer already holds: a missing one is not fetched, and an expired copy can
-stand where a current one is needed.  With both lists a current copy is found,
-and a certificate a workplace added to the computer still counts.
+here and use the ``certifi`` list alone.  A certificate a workplace added to
+the computer still counts.
 
 The check itself is always on: the certificate must be current, signed by
 someone on the lists, and made out to the server's own name.

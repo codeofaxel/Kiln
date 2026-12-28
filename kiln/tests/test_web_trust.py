@@ -179,7 +179,7 @@ def test_an_unreadable_bundle_leaves_the_computers_own_list(lists, site, authori
 
 
 def _damage_the_computers_list(monkeypatch):
-    """Reading the computer's own list fails, as one malformed certificate in it makes it."""
+    """Reading the computer's own list fails."""
     def unreadable(self, *_a, **_k):
         raise ssl.SSLError("[ASN1] nested asn1 error")
 
