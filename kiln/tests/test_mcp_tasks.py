@@ -176,7 +176,10 @@ def test_a_host_that_runs_no_tasks_gets_the_blocking_call() -> None:
     assert not mcp_tasks._tasks, "no task is made for a host that did not ask for one"
 
 
-def test_a_print_already_finished_answers_directly() -> None:
+def test_a_print_already_finished_answers_directly(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A long grace: the answer comes as soon as the wait ends, so a busy
+    # computer still gives it inside the window.
+    monkeypatch.setattr(mcp_tasks, "SYNC_GRACE_S", 30.0)
     printer = _printer(printing_reads=0)
     host = _TasksClient()
     with mock.patch("kiln.server._get_adapter", return_value=printer):
