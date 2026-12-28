@@ -2,13 +2,14 @@
 filament.
 
 A slice for a printer the door read as feeding one filament keeps one
-filament and says so; a slice with no printer read keeps the file's
+filament and says so, whichever slicer makes it; a slice with no printer read keeps the file's
 filaments and says what kind of printer it needs.  A start of a file that
 prints with two or more filaments is held on a printer Kiln has not seen a
 filament changer on, until the person says the printer has one.
 
-The start checks read hand-written G-code and need no slicer.  The slice
-checks read what a real slicer wrote and skip where none is installed.
+The start checks read hand-written G-code and need no slicer.  What a
+slicer is handed is read with a stand-in for it.  The slice checks read what
+a real slicer wrote and skip where none is installed.
 """
 
 from __future__ import annotations
@@ -160,6 +161,96 @@ def test_every_tool_door_hands_the_slice_that_reading() -> None:
 
 
 # ---------------------------------------------------------------------------
+# What a slicer that keeps every filament is handed, with a stand-in for it
+# ---------------------------------------------------------------------------
+
+_PRINTS_WITH_TWO = "T0\nG1 X1 Y1 E1\nT1\nG1 X2 Y2 E1\n"
+#: A file with one tool line, and one with none: each prints with one filament.
+_PRINTS_WITH_ONE = ("T0\nG1 X1 Y1 E1\n", "G1 X1 Y1 E1\n")
+
+
+def _handed(tmp_path: Path, monkeypatch, slicer_name: str, body: str, **kwargs):
+    """Slice the two-filament file with a stand-in for the slicer called
+    *slicer_name* that writes *body*: what it was handed, and the result."""
+    pytest.importorskip("trimesh")
+    from kiln import slicer as sl
+    from kiln.slicer_profiles import resolve_slicer_profile
+    from tests import _stated_files as files
+    from tests.test_slicer_multi_nozzle import _slicer_that_writes
+
+    seen: dict = {}
+    info = sl.SlicerInfo(path=f"/fake/{slicer_name}", name=slicer_name, version=f"{slicer_name}-2.3.2:")
+    monkeypatch.setattr(sl, "find_slicer", lambda path=None: info)
+    monkeypatch.setattr(sl, "_run_slicer_with_startup_retry", _slicer_that_writes("; stand-in\n", seen, body=body))
+    result = sl.slice_file(
+        str(files.compose(tmp_path)), output_dir=str(tmp_path / "out"), profile=resolve_slicer_profile("prusa_mk4"), **kwargs,
+    )
+    assert result.success, result.message
+    return seen, result
+
+
+@pytest.mark.parametrize("slicer_name", ["orcaslicer", "bambustudio"])
+@pytest.mark.parametrize("body", _PRINTS_WITH_ONE, ids=["one tool line", "no tool line"])
+def test_a_slicer_that_keeps_every_filament_is_handed_one_for_a_one_feed_printer(
+    tmp_path: Path, monkeypatch, slicer_name: str, body: str,
+) -> None:
+    seen, result = _handed(tmp_path, monkeypatch, slicer_name, body, one_feed=True)
+    assert len(seen["filaments"]) == 1, "the slicer was handed a filament for each color"
+    assert result.message.startswith("Sliced in ONE color: this file has 2 colors")
+    assert "This printer holds one spool, so Kiln sliced it for one filament." in result.message
+    for opposite in ("needs a printer that changes filament", "cannot print it as sliced", "to keep the colors"):
+        assert opposite not in result.message
+
+
+@pytest.mark.parametrize("slicer_name", ["orcaslicer", "bambustudio"])
+def test_the_same_slicer_is_handed_every_filament_when_no_printer_was_read(
+    tmp_path: Path, monkeypatch, slicer_name: str,
+) -> None:
+    seen, result = _handed(tmp_path, monkeypatch, slicer_name, _PRINTS_WITH_TWO)
+    assert len(seen["filaments"]) == 2
+    assert "needs a printer that changes filament" in result.message
+    assert "ONE color" not in result.message
+
+
+def test_a_file_that_still_changes_filament_is_said_as_one_the_printer_cannot_print(tmp_path: Path, monkeypatch) -> None:
+    """The sliced file is read, not the request: one that changes filament
+    is never called a print in one color."""
+    seen, result = _handed(tmp_path, monkeypatch, "orcaslicer", _PRINTS_WITH_TWO, one_feed=True)
+    assert len(seen["filaments"]) == 1
+    assert "A printer that holds one spool cannot print it as sliced." in result.message
+    assert "ONE color" not in result.message and result.multicolor_flattened is None
+
+
+@pytest.mark.parametrize("painted", [False, True], ids=["parts on two filaments", "paint in a second filament"])
+def test_a_plate_stated_in_one_filament_names_no_other_and_keeps_every_part(tmp_path: Path, painted: bool) -> None:
+    import zipfile
+
+    pytest.importorskip("trimesh")
+    from kiln.multicolor_3mf import one_object_copy
+    from tests import _stated_files as files
+
+    source = files.compose(tmp_path)
+    if painted:
+        source = files.rewrite(
+            source, tmp_path / "painted.3mf",
+            lambda raw: re.sub(rb"<triangle ([^/]*)/>", rb'<triangle \1 paint_color="8"/>', raw, count=4),
+        )
+    out = tmp_path / "one.3mf"
+    assert one_object_copy(str(source), str(out), as_kiln_plate=True, marks=True, one_filament=True)
+    with zipfile.ZipFile(out) as zf:
+        settings = zf.read("Metadata/model_settings.config").decode()
+        model = zf.read("3D/3dmodel.model").decode()
+    assert set(re.findall(r'key="extruder"\s+value="(\d+)"', settings)) == {"1"}
+    assert settings.count("<part ") == 2 and "paint_color" not in model
+    # The same plate with its filaments kept states both, and the paint.
+    kept = tmp_path / "kept.3mf"
+    assert one_object_copy(str(source), str(kept), as_kiln_plate=True, marks=True)
+    with zipfile.ZipFile(kept) as zf:
+        assert set(re.findall(r'key="extruder"\s+value="(\d+)"', zf.read("Metadata/model_settings.config").decode())) == {"1", "2"}
+        assert ("paint_color" in zf.read("3D/3dmodel.model").decode()) is painted
+
+
+# ---------------------------------------------------------------------------
 # The slice
 # ---------------------------------------------------------------------------
 
@@ -214,6 +305,26 @@ def test_a_reading_is_made_only_for_a_file_of_several_filaments(tmp_path: Path) 
 
     _result, tools, _text = _sliced(tmp_path, one_feed=one_feed)
     assert asked == [1] and tools <= {0}
+
+
+@needs_both
+def test_a_painted_file_is_sliced_in_one_filament_for_a_one_feed_printer(tmp_path: Path) -> None:
+    """A cube with its top painted in a second filament, and no part on one."""
+    from kiln.slicer import slice_file
+    from kiln.slicer_profiles import resolve_slicer_profile
+    from tests import _stated_files as files
+    from tests.test_a_partly_painted_part_keeps_its_colors import _TOP, _painted
+
+    out = tmp_path / "out"
+    out.mkdir()
+    result = slice_file(
+        _painted(tmp_path / "logo.3mf", dict.fromkeys(_TOP, 2)), output_dir=str(out),
+        profile=resolve_slicer_profile("prusa_mk4"), one_feed=True,
+    )
+    assert result.success, result.message
+    text = Path(result.output_path).read_text(encoding="utf-8", errors="replace")
+    assert files.gcode_tools_that_print(text) <= {0} and not re.search(r"^T1\b", text, re.M)
+    assert "ONE color" in result.message and "cannot print it as sliced" not in result.message
 
 
 @needs_both

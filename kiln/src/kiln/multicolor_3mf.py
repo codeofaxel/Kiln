@@ -1812,15 +1812,20 @@ def _write_prusa_multipart_copy(input_path: str, out_path: str) -> bool:
     return True
 
 
-def one_object_copy(input_path: str, out_path: str, *, as_kiln_plate: bool = False, marks: bool = False) -> bool:
+def one_object_copy(
+    input_path: str, out_path: str, *, as_kiln_plate: bool = False, marks: bool = False, one_filament: bool = False,
+) -> bool:
     """Write *out_path*: *input_path* with every build object joined into ONE
     object of parts, each keeping its place, filament and painting.
     *as_kiln_plate* writes a single-object plate with the source's pictures
     and layer stops and none of another slicer's settings.  *marks* keeps a
-    part that cuts or places supports.  ``False``, nothing written, with
+    part that cuts or places supports.  *one_filament* states every part on
+    the first filament, with no painting.  ``False``, nothing written, with
     fewer than two objects or parts it cannot read; slice the original."""
     try:
-        return _write_one_object_copy(input_path, out_path, as_kiln_plate=as_kiln_plate, marks=marks)
+        return _write_one_object_copy(
+            input_path, out_path, as_kiln_plate=as_kiln_plate, marks=marks, one_filament=one_filament,
+        )
     except Exception:  # noqa: BLE001 — the caller slices the original instead
         logger.debug("one-object copy skipped", exc_info=True)
         with contextlib.suppress(OSError):

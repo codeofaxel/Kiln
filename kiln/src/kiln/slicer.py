@@ -2944,8 +2944,13 @@ def _slice_with_orca(
     tower_extra_mm: float = 0.0,
     towers_tried: list[tuple[float, float, float] | None] | None = None,
     one_color: str | None = None,
+    one_filament: bool = False,
 ) -> SliceResult:
     """Slice through the BambuStudio/OrcaSlicer command line.
+
+    *one_filament* makes the slice for a printer that holds one spool: the
+    slicer is handed a single filament whatever *multicolor* counts, so it
+    prints every part with it and writes no filament change.
 
     *tower_extra_mm* places a multicolor slice's prime tower that much
     further from the part than the settings alone ask for.  *towers_tried*
@@ -3021,7 +3026,7 @@ def _slice_with_orca(
 
         settings = ini_to_settings(profile)
         preset_name = _preset_name_for(profile)
-        slots = int((multicolor or {}).get("filament_slots_needed", 0))
+        slots = 0 if one_filament else int((multicolor or {}).get("filament_slots_needed", 0))
         if slots >= 2 and any(stated := _file_slot_types(input_abs, slots)):
             # Each filament is loaded as the type the file states for it, in
             # the short form a printer reads.
@@ -3139,7 +3144,7 @@ def _slice_with_orca(
                 as_kilns_project = os.path.join(work_dir, "kiln_plate_project.3mf")
                 if (
                     version
-                    and one_object_copy(input_abs, joined, as_kiln_plate=True, marks=True)
+                    and one_object_copy(input_abs, joined, as_kiln_plate=True, marks=True, one_filament=one_filament)
                     and creality_as_project(
                         joined, as_kilns_project, machine_path=presets.machine_path,
                         process_path=presets.process_path, filament_paths=presets.filament_paths,
@@ -3156,7 +3161,9 @@ def _slice_with_orca(
                     # plate goes as a plain plate, which Creality Print may
                     # move, and a project another slicer saved as Kiln's own.
                     project = is_project_3mf(input_abs)
-                    if one_object_copy(input_abs, joined, as_kiln_plate=project, marks=True):
+                    if one_object_copy(
+                        input_abs, joined, as_kiln_plate=project or one_filament, marks=True, one_filament=one_filament,
+                    ):
                         sliced_input = joined
                     elif project:
                         raise SlicerError(CREALITY_PROJECT_REFUSED_SAID)
@@ -4185,7 +4192,9 @@ def _slice_file(
             filament changer, ``None`` when no printer was read; or a reading
             made only for a file of several filaments.  A slice for a
             one-feed printer is never switched to a slicer that would write
-            filament changes into it.
+            filament changes into it, and whichever slicer makes it is
+            handed one filament, unless the printer's maker's slicer writes
+            the whole file.
         loaded_determined_by: Who decided *loaded_material* -- ``observed``
             when the door read the machine's own unit (the default),
             ``user_reported`` when it read Kiln's record of what a person
@@ -4719,6 +4728,7 @@ def _slice_file(
             profile=profile, slicer_profile=with_profile, extra_args=extra_args, timeout=timeout,
             multicolor=multicolor, drawn=drawn,
             changer_needed=slots_needed if slots_needed >= 2 and feeds_one is not False else 0,
+            one_filament=feeds_one is True and whole_several is None,
             filament=filament, nozzle=nozzle, supports=supports, layer=layer,
             nozzles=nozzles, filament_map=asked_map, several=several, maker=maker, prepare=prepare,
             whole_file=file_routines if slicer_cli_family(slicer) == _CLI_BAMBU else None,
@@ -5260,6 +5270,7 @@ def _slice_decided(
     timeout: int,
     multicolor: dict[str, Any] | None,
     changer_needed: int = 0,
+    one_filament: bool = False,
     drawn: str | None,
     filament: Any,
     nozzle: dict[str, Any] | None,
@@ -5277,7 +5288,9 @@ def _slice_decided(
     """Run the slicer on *sliced_input* with everything :func:`_slice_file`
     decided; *input_abs* is the part as the caller named it, and *part_path*
     the one the slice's record and message name when *sliced_input* is a copy
-    of it.  *plate* is the
+    of it.  *one_filament* says the print is for a printer read as holding
+    one spool: whichever slicer makes it is handed one filament, so every
+    part prints with it and the file never changes filament.  *plate* is the
     plate the print is for (:class:`kiln.maker_slicer.PlateChoice`).  *prepare*,
     when given, is called with the file about to be handed to the slicer
     and a scratch folder, and returns the file to hand over in its place
@@ -5327,6 +5340,7 @@ def _slice_decided(
                         **({"plate": plate} if plate is not None else {}),
                         figure=filament.figure or None,
                         **({"one_color": one_color} if one_color is not None else {}),
+                        **({"one_filament": True} if one_filament else {}),
                         **({"tower_extra_mm": tower_extra_mm, "towers_tried": towers_tried} if tower_extra_mm else {}),
                     )
                     break
@@ -5350,9 +5364,11 @@ def _slice_decided(
         result.supports = witnessed(supports, result.output_path)
         result.layer = layer_witnessed(layer, result.output_path)
         result.stage_mesh_path = drawn
-        # A sliced file that prints in one filament needs no changer.
+        # A sliced file that prints in one filament needs no changer.  One
+        # made with a single filament that selects no tool prints in that one.
         counted = _counted_tools(result.output_path) if changer_needed else None
-        if changer_needed and not (counted is not None and counted[1] == 1):
+        in_one = counted is not None and (counted[1] == 1 or (one_filament and counted[1] == 0))
+        if changer_needed and not in_one:
             result.message += (
                 f" This file prints in {changer_needed} filaments: it needs a printer that changes filament "
                 "itself. A printer that holds one spool cannot print it as sliced."
