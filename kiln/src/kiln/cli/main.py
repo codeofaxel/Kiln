@@ -14356,6 +14356,16 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
     if _startup is not None:
         checks.append(_startup)
 
+    # 8c. The way out to Kiln's servers, over the bridge's own connection.
+    try:
+        from kiln.bridge_client import web_connection_check
+
+        _web = web_connection_check()
+        if _web is not None:
+            checks.append(_web)
+    except Exception as exc:  # noqa: BLE001 -- one line must not stop the checkup
+        logger.debug("web connection check skipped: %s", exc)
+
     # 9. WSL 2 detection
     wsl = False
     if sys.platform == "linux":

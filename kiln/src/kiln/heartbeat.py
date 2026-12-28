@@ -29,6 +29,7 @@ from datetime import date
 from pathlib import Path
 
 from kiln.api_device import client_headers
+from kiln.web_trust import urlopen
 
 _logger = logging.getLogger(__name__)
 
@@ -728,7 +729,7 @@ def _send_heartbeat(also_model: str = "") -> bool:
             method="POST",
         )
 
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urlopen(req, timeout=5) as resp:
             if resp.status < 300:
                 named = (_named_today() if follows_first else frozenset()) | named_now
                 _mark_sent(named)

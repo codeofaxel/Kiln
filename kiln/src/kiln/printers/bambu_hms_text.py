@@ -147,6 +147,7 @@ def _fetch_table(device_type: str) -> dict[str, Any] | None:
         import urllib.request
 
         from kiln.version_check import PACKAGE_NAME, _current_version
+        from kiln.web_trust import urlopen
 
         req = urllib.request.Request(
             _QUERY_URL.format(device_type=device_type),
@@ -156,7 +157,7 @@ def _fetch_table(device_type: str) -> dict[str, Any] | None:
             },
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
+        with urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
             if resp.status >= 300:
                 _logger.debug("Bambu HMS text fetch status: %s", resp.status)
                 return None

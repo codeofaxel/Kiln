@@ -47,6 +47,8 @@ import click
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln.bridge_client import (
+    _DEFAULT_RELAY_URL,
+    REFUSAL_CERTIFICATE,
     REFUSAL_TOOLS_UNAVAILABLE,
     _read_license,
     clear_bridge_state,
@@ -59,6 +61,7 @@ from kiln.bridge_supervisor import (
 )
 from kiln.bridge_version import RESTART_COMMAND
 from kiln.bridge_version import describe as describe_bridge_version
+from kiln.web_trust import certificate_words
 
 # launchd label (macOS), systemd unit stem (Linux), and registry Run value
 # (Windows).  One name each so status, install, and remove all agree on what
@@ -230,6 +233,7 @@ def _describe_status(
     gave_up: bool = False,
     version_lines: Sequence[str] = (),
     tools_detail: str = "",
+    certificate_lines: Sequence[str] = (),
 ) -> tuple[str, list[str]]:
     """Map the facts to a (headline, detail-lines) pair — honest in every state.
 
@@ -239,6 +243,9 @@ def _describe_status(
     it is handed fails locally, so "on, connected" alone would be the one
     reassurance that is false.  It is said in the connected branch, in
     place of the promise that prints reach the printers.
+
+    *certificate_lines* say that this computer does not accept the security
+    certificate of Kiln's servers, for a running bridge that found that out.
 
     The ONLY place the state machine lives, so status never lies and the tests
     can walk the whole matrix.
@@ -294,6 +301,9 @@ def _describe_status(
             ]
         else:
             lines.append("Prints from kiln3d.com reach this machine's printers.")
+    elif running and certificate_lines:
+        headline = "on, but it can't connect"
+        lines += [*certificate_lines, "The bridge keeps trying, and connects on its own once this is fixed."]
     elif running:
         headline = "on, connecting…"
         lines += [
@@ -980,6 +990,13 @@ def status() -> None:
     # sign-in.  Read off the state file, so the answer holds even when the
     # resolver's check could not reach the server just now (``degraded``).
     refused = str(st.get("refusal") or "") if running and not connected else ""
+    # Not a sign-in matter: this computer turned the server away.
+    certificate_lines: Sequence[str] = ()
+    if refused == REFUSAL_CERTIFICATE:
+        refused = ""
+        certificate_lines = certificate_words(
+            os.environ.get("KILN_RELAY_URL", _DEFAULT_RELAY_URL), str(st.get("refusal_detail") or "")
+        )
     # The other finding a running bridge can file: connected, but its own
     # tools never loaded, so it refuses every call itself.
     tools_detail = (
@@ -994,13 +1011,14 @@ def status() -> None:
         connected=connected,
         since=st.get("since"),
         now=time.time(),
-        signin_detail=bearer.detail or str(st.get("refusal_detail") or ""),
+        signin_detail=bearer.detail or ("" if certificate_lines else str(st.get("refusal_detail") or "")),
         supervised=_running_supervisor_pid() is not None,
         restarts=int(sup.get("restarts") or 0),
         last_exit_at=last_exit.get("at"),
         gave_up=bool(sup.get("gave_up")),
         version_lines=version.lines,
         tools_detail=tools_detail,
+        certificate_lines=certificate_lines,
     )
     # Default terminal color for the off/idle states — a fixed "white" is
     # invisible on a light-background terminal.

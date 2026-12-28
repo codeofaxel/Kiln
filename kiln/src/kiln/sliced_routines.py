@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from kiln.api_device import client_headers
+from kiln.web_trust import urlopen
 
 _logger = logging.getLogger(__name__)
 
@@ -649,7 +650,7 @@ def send_pending(supabase_url: str, anon_key: str) -> int:
                                                 "Authorization": f"Bearer {anon_key}"}),
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+                    with urlopen(req, timeout=_TIMEOUT_S) as resp:
                         if resp.status < 300:
                             took.append(block)
                 except Exception as exc:  # noqa: BLE001 -- non-fatal, like the heartbeat

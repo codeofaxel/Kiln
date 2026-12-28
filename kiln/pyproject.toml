@@ -45,6 +45,8 @@ dependencies = [
     # install gets what was tested.
     "mcp>=2.2.0,<2.5",
     "requests>=2.25",
+    # The certificate list kiln.web_trust adds to the computer's own.
+    "certifi>=2024.7.4",
     "pyyaml>=5.4",
     "pydantic>=2.13.5",
     "click>=8.5.0",

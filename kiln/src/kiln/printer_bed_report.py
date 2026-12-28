@@ -86,6 +86,7 @@ def send(reports: list[dict[str, Any]], supabase_url: str, anon_key: str) -> int
     import urllib.request
 
     from kiln.api_device import client_headers
+    from kiln.web_trust import urlopen
 
     landed = 0
     for report in reports:
@@ -98,7 +99,7 @@ def send(reports: list[dict[str, Any]], supabase_url: str, anon_key: str) -> int
                 ),
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
+            with urlopen(req, timeout=_TIMEOUT_S) as resp:
                 if resp.status < 300:
                     landed += 1
         except Exception as exc:  # noqa: BLE001 -- non-fatal, like the heartbeat

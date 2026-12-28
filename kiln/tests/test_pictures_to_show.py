@@ -347,6 +347,12 @@ def _plain_context() -> type:
         verify_mode = ssl.CERT_REQUIRED
         check_hostname = True
 
+        def load_verify_locations(self, **_kwargs):
+            pass
+
+        def set_alpn_protocols(self, _names):
+            pass
+
         def wrap_socket(self, sock, **_kwargs):
             plain = Plain(fileno=sock.detach())
             plain.settimeout(0.5)

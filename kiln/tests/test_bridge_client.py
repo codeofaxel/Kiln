@@ -753,7 +753,7 @@ def test_the_bearer_is_resolved_exactly_once_per_connect_attempt(monkeypatch, tm
 
     presented: list[str] = []
 
-    def connect(url, additional_headers):
+    def connect(url, additional_headers, **_tls):
         presented.append(additional_headers["Authorization"])
         raise OSError("relay unreachable")
 

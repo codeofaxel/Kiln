@@ -52,6 +52,7 @@ from kiln.cli_command import kiln_command
 from kiln.outbound_guard import scrub_relayed
 from kiln.plain_words import detail_field, detail_of, said, sentence
 from kiln.served_answer import read_refusal
+from kiln.web_trust import certificate_refusal, certificate_words, socket_tls, web_context
 
 logger = logging.getLogger(__name__)
 
@@ -1004,12 +1005,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_DOWNLOAD_OPENER = urllib.request.build_opener(_NoRedirect)
-
-
 def _open_download(request: urllib.request.Request, timeout: float) -> Any:
     """Open a saved make's download; a redirect is refused, never followed."""
-    return _DOWNLOAD_OPENER.open(request, timeout=timeout)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=web_context()))
+    return opener.open(request, timeout=timeout)
 
 
 def _refusal_body(exc: urllib.error.HTTPError) -> bytes:
@@ -1057,7 +1056,6 @@ def _post_observe(api: str, bearer: str, nonce: str, family: int) -> bool:
     """One observe request over one address family.  True on a 2xx."""
     import http.client
     import socket
-    import ssl
     from urllib.parse import urlsplit
 
     parts = urlsplit(api)
@@ -1077,8 +1075,7 @@ def _post_observe(api: str, bearer: str, nonce: str, family: int) -> bool:
             raw.settimeout(self.timeout)
             raw.connect(sockaddr)
             if secure:
-                context = getattr(self, "_context", None) or ssl.create_default_context()
-                raw = context.wrap_socket(raw, server_hostname=host)
+                raw = web_context().wrap_socket(raw, server_hostname=host)
             self.sock = raw
 
     conn = _Bound(host, port, timeout=10)
@@ -1700,13 +1697,14 @@ class BridgeClient:
         probe_verdict = False
         slept_since_probe = 0.0
         said_signin = False  # the hint, once per signed-out stretch
+        said_certificate = False  # the same, for a certificate this computer does not accept
         write_bridge_state(connected=False)  # advertise "running"; flips true on connect
         while not self._stop:
             try:
                 if bearer is None:
                     bearer = self._bearer()  # fresh for this attempt; a token ages
                 async with websockets.connect(
-                    self._url, additional_headers=self._auth_headers(bearer)
+                    self._url, additional_headers=self._auth_headers(bearer), **socket_tls(self._url)
                 ) as ws:
                     bearer = None  # spent: the next attempt resolves its own
                     self._ws = ws
@@ -1737,6 +1735,7 @@ class BridgeClient:
                     probe_verdict = False
                     slept_since_probe = 0.0
                     said_signin = False
+                    said_certificate = False
                     try:
                         async for raw in ws:
                             try:
@@ -1753,7 +1752,15 @@ class BridgeClient:
                 raise
             except Exception as exc:
                 bearer = None  # never retry with the credential that just failed
-                write_bridge_state(connected=False)
+                certificate = certificate_refusal(exc)
+                write_bridge_state(
+                    connected=False,
+                    refusal=REFUSAL_CERTIFICATE if certificate else None,
+                    refusal_detail=certificate,
+                )
+                if certificate and not said_certificate:
+                    said_certificate = True
+                    logger.warning("bridge: %s", " ".join(certificate_words(self._url, certificate)))
                 # A handshake refusal (403) is the relay refusing our
                 # credential.  A sustained refusal asks the server once per
                 # outage whether the session renews; one it will not renew
@@ -1902,6 +1909,51 @@ REFUSAL_ACCOUNT_SUSPENDED = "account_suspended"
 #: reads it to say so rather than "on, connected".
 REFUSAL_TOOLS_UNAVAILABLE = "tools_unavailable"
 _REFUSALS_WHILE_CONNECTED = frozenset({REFUSAL_TOOLS_UNAVAILABLE})
+
+#: Written when THIS computer does not accept the security certificate of
+#: Kiln's servers, so the bridge never reaches them.  Signing in again does
+#: not help; ``kiln bridge status`` says what does.
+REFUSAL_CERTIFICATE = "server_certificate"
+
+
+def web_connection_check(timeout: float = 8.0) -> dict[str, Any] | None:
+    """``kiln doctor``'s line on the bridge's own way to Kiln's servers, or
+    ``None`` on a computer that is not signed in, where no bridge runs.
+
+    Opens the same connection the bridge opens, with no sign-in on it, so the
+    server turns it away.  Any answer from the server proves the way is open.
+    """
+    from kiln.auth_session import _read_tokens
+
+    if not _read_tokens().get("access_token"):
+        return None
+    url = os.environ.get("KILN_RELAY_URL", _DEFAULT_RELAY_URL)
+
+    async def knock() -> None:
+        import websockets
+
+        async with websockets.connect(
+            url, additional_headers=client_headers(), open_timeout=timeout, **socket_tls(url)
+        ):
+            pass
+
+    line: dict[str, Any] = {"name": "web_connection", "ok": True}
+    try:
+        asyncio.run(knock())
+    except Exception as exc:  # noqa: BLE001 -- every failure is an answer here
+        certificate = certificate_refusal(exc)
+        if certificate:
+            return {**line, "ok": False, "detail": " ".join(certificate_words(url, certificate))}
+        if getattr(exc, "response", None) is None:
+            logger.debug("web connection check: %s", exc)
+            return {
+                **line,
+                "warn": True,
+                "detail": "Kiln's servers didn't answer just now, so prints from the web or an app can't reach "
+                "this computer. Check that it is online, then run this again.",
+            }
+    return {**line, "detail": "Kiln's servers answer on the connection the bridge uses"}
+
 
 # The tools warm-up runs once per process, however many times the socket
 # reconnects; these guard that.

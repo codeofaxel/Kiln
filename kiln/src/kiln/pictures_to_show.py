@@ -265,7 +265,8 @@ def _get(url: str, address: str, deadline: float, method: str = "GET") -> tuple[
     socket's own timeout starts again with every byte, so a timer cuts the
     connection at the deadline whatever it is doing."""
     import http.client
-    import ssl
+
+    from kiln.web_trust import web_context
 
     left = deadline - time.monotonic()
     if left <= 0:
@@ -279,7 +280,7 @@ def _get(url: str, address: str, deadline: float, method: str = "GET") -> tuple[
 
     parts = urllib.parse.urlsplit(wire_url(url))
     host = parts.hostname or ""
-    context = ssl.create_default_context()
+    context = web_context()
 
     class _Pinned(http.client.HTTPSConnection):
         def connect(self) -> None:

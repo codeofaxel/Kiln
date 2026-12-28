@@ -172,6 +172,7 @@ def send_contribution(
     if revision is not None:
         envelope["revision"] = revision
     from kiln.api_device import client_headers
+    from kiln.web_trust import urlopen
 
     headers = client_headers({"Content-Type": "application/json", "Accept": "application/json"})
     req = urllib.request.Request(
@@ -181,7 +182,7 @@ def send_contribution(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=_CONTRIBUTE_TIMEOUT) as resp:
+        with urlopen(req, timeout=_CONTRIBUTE_TIMEOUT) as resp:
             if resp.status < 300:
                 return True
             return DEFERRED
@@ -340,6 +341,7 @@ def _ask_community_api(route: str, payload: dict[str, Any]) -> dict[str, Any] | 
         import urllib.request
 
         from kiln.api_device import client_headers
+        from kiln.web_trust import urlopen
 
         headers = client_headers({
             "Content-Type": "application/json",
@@ -353,7 +355,7 @@ def _ask_community_api(route: str, payload: dict[str, Any]) -> dict[str, Any] | 
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(
+        with urlopen(
             req, timeout=_COMMUNITY_FETCH_TIMEOUT
         ) as resp:
             if resp.status >= 300:

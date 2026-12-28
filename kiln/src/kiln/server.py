@@ -366,6 +366,7 @@ from kiln.tiers_and_terms import (
     upgrade_nudge_block,
 )
 from kiln.tool_annotations import creates, destructive, read_only, served_kind
+from kiln.web_trust import urlopen
 from kiln.webhooks import WebhookManager
 
 
@@ -25657,7 +25658,7 @@ def _anonymous_api_call(tool_name: str, /, **kwargs) -> dict:
             headers=client_headers({"Content-Type": "application/json"}),
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urlopen(req, timeout=30) as resp:
             return tool_answer_in_words(tool_name, json.loads(resp.read()))
     except urllib.error.HTTPError as exc:
         try:
@@ -26088,7 +26089,7 @@ def _pro_api_call(
         wait_s = _served_wait_seconds(tool_name) if _timeout is None else _timeout
         for attempt in (1, 2):
             try:
-                with urllib.request.urlopen(req, timeout=wait_s) as resp:
+                with urlopen(req, timeout=wait_s) as resp:
                     answer = json.loads(resp.read())
                     status = getattr(resp, "status", 200)
                     accepted = status == 202
@@ -26208,7 +26209,7 @@ def _await_served_job(
             f"{api_url.rstrip('/')}{poll}", headers=client_headers(poll_headers), method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=_SERVED_WAIT_S) as resp:
+            with urlopen(req, timeout=_SERVED_WAIT_S) as resp:
                 answer = json.loads(resp.read())
                 status = getattr(resp, "status", 200)
         except urllib.error.HTTPError as exc:

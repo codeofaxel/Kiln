@@ -51,6 +51,7 @@ from kiln import unread_records
 from kiln.api_device import client_headers
 from kiln.cli_command import kiln_command
 from kiln.served_makes import MAX_MODEL_BYTES
+from kiln.web_trust import urlopen
 
 logger = logging.getLogger(__name__)
 
@@ -1112,7 +1113,7 @@ def publish(printer_name: str | None = None) -> dict[str, Any]:
             }),
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=120) as resp:  # noqa: S310
+        with urlopen(request, timeout=120) as resp:  # noqa: S310
             answer = json.loads(resp.read().decode("utf-8"))
     except Exception as exc:  # noqa: BLE001 — a publish failure is an answer, not a crash
         logger.info("monitor_twin.publish failed: %s", exc)

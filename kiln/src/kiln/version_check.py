@@ -213,6 +213,8 @@ def _fetch_release_info() -> dict[str, Any] | None:
     try:
         import urllib.request
 
+        from kiln.web_trust import urlopen
+
         req = urllib.request.Request(
             _PYPI_JSON_URL,
             headers={
@@ -221,7 +223,7 @@ def _fetch_release_info() -> dict[str, Any] | None:
             },
             method="GET",
         )
-        with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
+        with urlopen(req, timeout=_FETCH_TIMEOUT) as resp:
             if resp.status >= 300:
                 _logger.debug("PyPI update check status: %s", resp.status)
                 return None

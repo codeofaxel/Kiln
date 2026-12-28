@@ -179,6 +179,7 @@ def _server_request(path: str, method: str, bearer: str, payload: dict | None = 
     import urllib.request
 
     from kiln.api_device import device_fingerprint_headers
+    from kiln.web_trust import urlopen
 
     try:
         headers = client_headers({"Authorization": f"Bearer {bearer}"})
@@ -192,7 +193,7 @@ def _server_request(path: str, method: str, bearer: str, payload: dict | None = 
         req = urllib.request.Request(
             f"{base}{path}", data=data, headers=headers, method=method
         )
-        with urllib.request.urlopen(req, timeout=_REQUEST_TIMEOUT_S) as resp:
+        with urlopen(req, timeout=_REQUEST_TIMEOUT_S) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError:
         # The server answered, and the answer was no.
