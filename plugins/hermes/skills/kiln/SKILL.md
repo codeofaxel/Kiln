@@ -100,14 +100,16 @@ Say what you did in one sentence.
 2. **Branch before a risky change.** `create_design_branch` with a name that
    says the experiment ("thinner walls"), so the version that works stays
    safe whatever happens. Branching needs a Kiln account, and on a free one
-   the design is pushed first, so ask. With no account, save a version
-   instead: it keeps the one that works just as safe.
+   the design is pushed first, so ask. With no account, or after a no, save
+   a version instead: it keeps the one that works just as safe.
 3. **Compare before replacing.** `compare_mesh_versions` on the two meshes
    says what changed in numbers; `diff_design_versions` shows the source
    change. Say what moved before anything is overwritten.
-4. **Offer to push when the person has an account.** After their yes,
-   `cloud_push_branch` sends the history to their Kiln account. No account
-   yet: offer one at this moment, once, not before.
+4. **Offer to push, once for each design.** When one comes out well, ask:
+   "This one is only on your computer. Want a copy in your Kiln account
+   too?" A yes covers that design's later versions, and `cloud_push_branch`
+   sends them. After a no, don't ask about it again. No account yet: offer
+   one at this moment, once, not before.
 5. **Offer to go back to a version that worked.** `list_design_versions`
    shows the history; `rollback_design_version` makes the old one current
    again as a new version, so nothing is lost. `undo_last_head_change`
@@ -131,7 +133,8 @@ Say what you did in one sentence.
 
 One sentence each, before any of the words above:
 
-- Version: "I saved this one, so we can always come back to it."
+- Version: "I saved this one on your computer, so we can always come back
+  to it."
 - Branch: "I'll try that on a copy, so the one that works stays safe."
 - Compare: "Here is what changed between the two, in numbers."
 - Push: "It is in your Kiln account now, so you can open it from any

@@ -1129,17 +1129,21 @@ class _UtilityToolsPlugin:
                         "reply's named.said in one line (it can be renamed). "
                         "merge_design_branches brings a winner back. "
                         "Branching needs a Kiln account, and on a free one the "
-                        "design is pushed first, so ask; with no account, a "
-                        "saved version keeps the one that works just as safe.",
+                        "design is pushed first, so ask; with no account, or "
+                        "after a no, a saved version keeps the one that works "
+                        "just as safe.",
                         "3. Compare before replacing: "
                         "compare_mesh_versions(file_a, file_b) says what "
                         "changed in numbers, diff_design_versions shows the "
                         "source change; say what moved before overwriting.",
-                        "4. Offer to push when the person has an account: after "
-                        "their yes, cloud_push_branch(design_id, branch_id) sends the "
-                        "history to their Kiln account (cloud_clone_design "
-                        "brings it to another computer); no account yet, offer "
-                        "one at this moment, once.",
+                        "4. Offer to push, once for each design: when one comes "
+                        "out well, ask 'This one is only on your computer. Want "
+                        "a copy in your Kiln account too?' A yes covers that "
+                        "design's later versions, and "
+                        "cloud_push_branch(design_id, branch_id) sends them "
+                        "(cloud_clone_design brings it to another computer); "
+                        "after a no, don't ask about it again; no account yet, "
+                        "offer one at this moment, once.",
                         "5. Offer to go back to a version that worked: "
                         "list_design_versions(design_id) shows the history; "
                         "rollback_design_version(design_id, to_version_id) "
@@ -1147,8 +1151,8 @@ class _UtilityToolsPlugin:
                         "nothing is lost.",
                     ],
                     "plain_words": (
-                        "Version: 'I saved this one, so we can always come "
-                        "back to it.' Branch: 'I'll try that on a copy, so the "
+                        "Version: 'I saved this one on your computer, so we can "
+                        "always come back to it.' Branch: 'I'll try that on a copy, so the "
                         "one that works stays safe.' Compare: 'Here is what "
                         "changed between the two, in numbers.' Push: 'It is in "
                         "your Kiln account now, so you can open it from any "
