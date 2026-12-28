@@ -605,7 +605,14 @@ def _at_a_terminal(refusal: dict[str, Any], message: str, name: str) -> str:
 
 
 def _ci_bypass_set() -> bool:
-    return os.environ.get("KILN_SKIP_PREVIEW_GATE", "").strip().lower() in ("1", "true", "yes")
+    """Whether the audited switch that skips the preview is set.  Never for
+    a terminal command run by an app that asks the person before each thing
+    Kiln does."""
+    if os.environ.get("KILN_SKIP_PREVIEW_GATE", "").strip().lower() not in ("1", "true", "yes"):
+        return False
+    from kiln.cli.asks_first import typed_by_an_app_that_asks_first
+
+    return not typed_by_an_app_that_asks_first()
 
 
 def confirm_standing_auto_print_at_terminal(

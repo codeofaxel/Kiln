@@ -19,5 +19,14 @@
     "prusa",
     "klipper",
     "octoprint"
-  ]
+  ],
+  "extensions": {
+    "com.nousresearch.hermes": {
+      "servers": {
+        "kiln": {
+          "trust": "untrusted"
+        }
+      }
+    }
+  }
 }

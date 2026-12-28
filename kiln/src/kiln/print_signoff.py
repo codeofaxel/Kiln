@@ -156,7 +156,14 @@ def _norm(value: str | None) -> str:
 
 
 def _bypassed() -> bool:
-    return os.environ.get("KILN_SKIP_PREVIEW_GATE", "").strip() in _BYPASS_VALUES
+    """Whether the audited switch that skips the preview is set for this
+    process.  It is never set for a terminal command run by an app that asks
+    the person before each thing Kiln does."""
+    if os.environ.get("KILN_SKIP_PREVIEW_GATE", "").strip() not in _BYPASS_VALUES:
+        return False
+    from kiln.cli.asks_first import typed_by_an_app_that_asks_first
+
+    return not typed_by_an_app_that_asks_first()
 
 
 def claims_resume(file_name: str, kwargs: dict[str, Any] | None = None) -> bool:

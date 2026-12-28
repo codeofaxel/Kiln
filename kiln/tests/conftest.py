@@ -65,6 +65,7 @@ os.environ["HOME"] = _TEST_HOME
 os.environ["USERPROFILE"] = _TEST_HOME
 os.environ.pop("KILN_PRINTER_HOST", None)  # no real printer leaks in either
 os.environ.pop("KILN_PRINTER_TYPE", None)
+os.environ.pop("HERMES_SESSION_ID", None)  # a run started by an AI app is still a person's terminal here
 # Nor a sandbox the shell asked for: the move above already is one, and a
 # test that models a sandboxed run, or an install, sets the marks itself.
 os.environ.pop("KILN_SANDBOX", None)

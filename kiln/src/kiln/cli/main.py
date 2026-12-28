@@ -2002,8 +2002,15 @@ class _DidYouMeanGroup(click.Group):
 
     def invoke(self, ctx: click.Context) -> Any:
         """Run a command, keeping which file each model it wrote was made from
-        (:mod:`kiln.made_from`): every terminal command passes here."""
+        (:mod:`kiln.made_from`): every terminal command passes here.
+
+        First, a command typed by an app that asks the person before each
+        thing Kiln does is refused unless it is one that runs for such an
+        app (:mod:`kiln.cli.asks_first`)."""
         from kiln import made_from
+        from kiln.cli.asks_first import refuse_what_the_app_would_ask_about
+
+        refuse_what_the_app_would_ask_about(self, ctx)
 
         typed = [*getattr(ctx, "_protected_args", ()), *ctx.args]
         with made_from.command(typed[0] if typed else "", [part for word in typed for part in (word, word.partition("=")[2])]):

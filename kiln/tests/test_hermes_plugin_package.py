@@ -67,20 +67,113 @@ def test_commands_kiln_tells_the_person_to_run_work_here() -> None:
     assert env.get("KILN_CLI") == f"uvx --from kiln3d=={_pyproject_version()} kiln"
 
 
-def test_hermes_runs_kiln_at_its_normal_trust() -> None:
-    """Kiln asks before every print itself; Hermes's untrusted mode would also
-    ask before every tool that does not declare itself read-only, which today is
-    most of them.  Revisit once Kiln's tools carry read-only hints."""
+def test_hermes_asks_the_person_before_every_kiln_tool_call() -> None:
+    """The package asks Hermes to gate its one server, so a person approves
+    each call; the server named is the one mcp.json starts."""
     manifest = json.loads((PACKAGE / "plugin.json").read_text(encoding="utf-8"))
-    assert "extensions" not in manifest
+    servers = manifest["extensions"]["com.nousresearch.hermes"]["servers"]
+    assert servers == {"kiln": {"trust": "untrusted"}}
+    _server()
 
 
-def test_the_skill_is_the_repo_skill() -> None:
-    packaged = (PACKAGE / "skills" / "kiln" / "SKILL.md").read_text(encoding="utf-8")
-    assert packaged == (ROOT / "SKILL.md").read_text(encoding="utf-8"), (
-        "plugins/hermes/skills/kiln/SKILL.md drifted from SKILL.md; copy it over "
-        "(a symlink would leave the package folder, which Hermes refuses)"
+def _sections(text: str) -> dict[str, str]:
+    """``{heading: body}`` for the ``## `` sections; the part before the first
+    is ``"front"``."""
+    parts: dict[str, str] = {}
+    name, lines = "front", []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("## "):
+            parts[name] = "".join(lines)
+            name, lines = line[3:].strip(), []
+        else:
+            lines.append(line)
+    parts[name] = "".join(lines)
+    return parts
+
+
+#: The sections of the packaged skill written for Hermes.  Every other
+#: section is the repo skill's, word for word.
+HERMES_OWN = {
+    "front", "Is Kiln connected?", "In Hermes", "The loop", "Version control",
+    "Rules that protect the person and the printer", "No printer?",
+}
+
+
+def test_the_skill_is_the_repo_skill_outside_its_hermes_sections() -> None:
+    packaged = _sections((PACKAGE / "skills" / "kiln" / "SKILL.md").read_text(encoding="utf-8"))
+    repo = _sections((ROOT / "SKILL.md").read_text(encoding="utf-8"))
+    assert set(packaged) == set(repo) | {"In Hermes"}
+    drifted = [name for name in repo if name not in HERMES_OWN and packaged[name] != repo[name]]
+    assert not drifted, (
+        f"plugins/hermes/skills/kiln/SKILL.md drifted from SKILL.md in {drifted}; copy "
+        "those sections over (a symlink would leave the package folder, which Hermes refuses)"
     )
+
+
+def _skill() -> str:
+    return (PACKAGE / "skills" / "kiln" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_the_skill_never_sends_hermes_to_a_terminal() -> None:
+    """Hermes asks before a tool call and not before most terminal commands,
+    so the packaged skill offers the agent no ``kiln`` command to run."""
+    skill = _skill()
+    assert "KILN_AGENT_APP" not in skill
+    assert "pip install" not in skill
+    assert "kiln install-mcp" not in skill
+    assert "from the kiln CLI" not in skill
+    assert "Never run a `kiln` command in a terminal" in skill
+    typed = re.findall(r"`(?:uvx [^`]*)?kiln [a-z][^`]*`|^\s*(?:uvx|pip|kiln) .*$", skill, flags=re.M)
+    assert not typed, f"the packaged skill shows the agent a command to type: {typed}"
+
+
+def test_the_skill_keeps_designs_on_the_computer_until_the_person_chooses() -> None:
+    skill = _skill()
+    assert "Make them without being asked" not in skill
+    assert "Use it from the first minute" not in skill
+    assert "Nothing goes to the\nthe person's Kiln account" not in skill
+    assert "until they choose that for the design" in skill
+
+
+def test_the_skill_takes_no_token_for_the_persons_yes() -> None:
+    skill = _skill()
+    assert "they are not the person's yes" in skill
+    assert "You cannot say yes for them" in skill
+    assert "unless they switched on auto-print" not in skill
+
+
+def test_the_readme_names_every_way_a_print_starts_unasked() -> None:
+    """One line of the README for each consent a start can rest on without a
+    person being asked in that moment."""
+    from kiln import print_consent, print_signoff
+
+    readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    named = {
+        print_consent.SOURCE_WINDOW: "Yes, for a while",
+        print_consent.SOURCE_ALWAYS: "Always allow",
+        print_signoff.SOURCE_QUEUED: "A job you queued",
+        print_consent.SOURCE_DERIVED: "More of a print you approved",
+        print_signoff.SOURCE_RESUME: "More of a print you approved",
+        print_consent.SOURCE_HOSTED_DELEGATION: "Your Kiln account",
+        print_consent.SOURCE_STANDING_OPT_IN: "KILN_AUTO_PRINT_MARKETPLACE",
+        print_consent.SOURCE_CI_BYPASS: "KILN_SKIP_PREVIEW_GATE",
+    }
+    for words in named.values():
+        assert words in readme
+    asked_now = set(print_signoff.PERSON_NOW_SOURCES) | {print_signoff.SOURCE_PRIOR_APPROVAL}
+    every = {
+        value for module in (print_consent, print_signoff)
+        for key, value in vars(module).items() if key.startswith("SOURCE_") and isinstance(value, str)
+    }
+    assert every - asked_now == set(named), (
+        "a print can start on a consent the Hermes README does not name: "
+        f"{sorted(every - asked_now - set(named))}"
+    )
+    for label in (label for _value, label in print_consent.DIALOG_CHOICES[1:3]):
+        assert label in readme.replace("\n  ", " ")
+    for words in ("A folder you told Kiln to watch", "KILN_AUTO_PRINT_GENERATED"):
+        assert words in readme
+    assert "Kiln asks before every print." not in readme
 
 
 def test_package_ships_no_binary() -> None:
