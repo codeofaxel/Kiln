@@ -259,8 +259,7 @@ def test_an_octoprint_with_filament_manager_names_its_selected_spool():
 def test_a_one_filament_prusa_names_the_plastic_it_has_loaded(model, loaded, said, records):
     from kiln.printers.prusalink import PrusaLinkAdapter
 
-    # Kiln's record of each model, in hand: the MK4 prints one filament, the
-    # XL one as sold and up to five as its owner fits heads.
+    # The filament counts below come from Kiln's record of each model.
     records.update(prusa_mk4=_block(1), prusa_xl=_block(1, most=5))
     host = "http://prusa.local"
     adapter = PrusaLinkAdapter(host=host, api_key="k")
