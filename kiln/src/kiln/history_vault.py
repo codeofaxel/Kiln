@@ -794,11 +794,12 @@ class HistoryVault:
             self._conn.commit()
         return {"branches": len(branch_ids), "versions": max(versions, 0)}
 
-    def name_versions(self, design_id: str, name: str) -> None:
+    def name_versions(self, design_id: str, name: str) -> int:
         """Record every version of *design_id* kept here under *name*; a piece
-        of a split keeps its own."""
+        of a split keeps its own.  Returns how many go by it."""
         from kiln.design_recipe import is_a_piece
 
+        named = 0
         with self._lock:
             rows = self._conn.execute(
                 "SELECT version_id, recipe FROM versions WHERE design_id = ?", (design_id,)
@@ -806,11 +807,13 @@ class HistoryVault:
             for row in rows:
                 recipe = json.loads(row["recipe"])
                 if isinstance(recipe, dict) and not is_a_piece(recipe):
+                    named += 1
                     self._conn.execute(
                         "UPDATE versions SET recipe = ? WHERE version_id = ?",
                         (_canonical({**recipe, "name": name}), row["version_id"]),
                     )
             self._conn.commit()
+        return named
 
     def versions_with_a_hash(self) -> set[str]:
         """The id of every version whose model's hash is on record."""
@@ -2277,7 +2280,9 @@ def mark_renamed_here(design_id: Any, name: str) -> int | None:
     A piece of a split keeps its own name.  The design's id, its folder, what
     it is synced with and which version is its newest stay as they are.
     Returns how many files changed, or ``None`` when this computer keeps no
-    such design.
+    version to name: no such design under exactly this id (a disk that
+    ignores case finds the folder by another spelling, and the records do
+    not), or a folder with only pieces or nothing readable in it.
     """
     from contextlib import nullcontext
 
@@ -2288,32 +2293,33 @@ def mark_renamed_here(design_id: Any, name: str) -> int | None:
     folder = _design_folder(design_id)
     if folder is None:
         return None
-    here = folder.is_dir()
+    here = folder.is_dir() and design_id in os.listdir(folder.parent)
     vault = _history()
     try:
         recorded = vault is not None and bool(vault.version_ids(design_id))
         if not here and not recorded:
             return None
-        changed = 0
+        named = changed = 0
         # Under the lock a save holds, so no file is written over a newer one.
         with numbers_lock(folder) if here else nullcontext():
-            for path in folder.glob(".kiln_recipe*.json"):
+            for path in folder.glob(".kiln_recipe*.json") if here else ():
                 recipe = _read(path)
-                if not recipe or is_a_piece(recipe) or recipe.get("name") == name:
+                if not recipe or is_a_piece(recipe):
+                    continue
+                named += 1
+                if recipe.get("name") == name:
                     continue
                 dated = path.stat()
                 part = path.with_name(f"{path.name}.{os.getpid()}.part")
-                part.write_text(
-                    json.dumps({**recipe, "name": name}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
-                )
+                part.write_text(json.dumps({**recipe, "name": name}, indent=2) + "\n", encoding="utf-8")
                 # A rename is not an edit: each file keeps its place in time
                 # (a microsecond on, so a reader that kept it reads it again).
                 os.utime(part, ns=(dated.st_atime_ns, dated.st_mtime_ns + 1000))
                 os.replace(part, path)
                 changed += 1
             if recorded:
-                vault.name_versions(design_id, name)
-        return changed
+                named += vault.name_versions(design_id, name)
+        return changed if named else None
     finally:
         if vault is not None:
             vault.close()
@@ -2352,10 +2358,11 @@ def after_served_rename(answer: Any, call: dict[str, Any]) -> Any:
         changed = mark_renamed_here(design_id, name)
     except (NumbersBusy, OSError, ValueError, sqlite3.Error) as exc:
         logger.warning("history: %s was not renamed on this computer", design_id, exc_info=True)
-        said = (
-            f"This computer's copy hasn't taken the new name yet. {_plain_words.sentence(exc)} "
-            "Rename it again to finish."
+        why = (
+            "Kiln couldn't write to its own records just now."
+            if isinstance(exc, sqlite3.Error) else _plain_words.sentence(exc)
         )
+        said = f"This computer's copy hasn't taken the new name yet. {why} Rename it again to finish."
         if done:
             return {**answer, "on_this_computer": {"recipe_files_updated": 0, "said": said}}
         return {

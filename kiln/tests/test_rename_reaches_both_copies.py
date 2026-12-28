@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -82,9 +83,9 @@ def _refusal(code: str, why: str | None = None) -> dict[str, Any]:
 
 @pytest.fixture
 def rename(monkeypatch):
-    """Rename ``pen-cup`` through the stub, the servers answering *answer*."""
+    """Rename a design through the stub, the servers answering *answer*."""
 
-    def run(answer: dict[str, Any], name: str = NEW) -> dict[str, Any]:
+    def run(answer: dict[str, Any], name: str = NEW, design_id: str = "pen-cup") -> dict[str, Any]:
         asked: list[tuple[str, dict[str, Any]]] = []
 
         def servers(tool: str, **call: Any) -> dict[str, Any]:
@@ -92,8 +93,8 @@ def rename(monkeypatch):
             return dict(answer)
 
         monkeypatch.setattr(server, "_pro_api_call", servers)
-        out = server.served_tool("rename_design")(old_design_id="pen-cup", new_design_id=name)
-        assert asked == [("rename_design", {"old_design_id": "pen-cup", "new_design_id": name})]
+        out = server.served_tool("rename_design")(old_design_id=design_id, new_design_id=name)
+        assert asked == [("rename_design", {"old_design_id": design_id, "new_design_id": name})]
         return out
 
     return run
@@ -219,6 +220,16 @@ class TestTheAccountHoldsTheDesign:
         assert out["on_this_computer"] == {"recipe_files_updated": 0}
         assert kept_name("pen-cup") == NEW
 
+    def test_a_recipe_holding_half_a_character_is_renamed_like_any_other(self, home, rename):
+        half = "a cup \ud83d"
+        folder = _file(home, 1, notes=half)
+
+        out = rename(_renamed_in_the_account())
+
+        assert out["on_this_computer"] == {"recipe_files_updated": 2}
+        kept = json.loads((folder / ".kiln_recipe.v1.json").read_text(encoding="utf-8"))
+        assert kept["name"] == NEW and kept["notes"] == half
+
     def test_with_no_copy_here_the_answer_is_the_servers(self, home, rename):
         assert rename(_renamed_in_the_account()) == _renamed_in_the_account()
         assert not (home / ".kiln" / "history_vault.db").exists()
@@ -240,6 +251,37 @@ class TestTheAccountDoesNotHoldIt:
             "id_changed": False, "on_this_computer": {"recipe_files_updated": 2},
             "note": "Renamed on this computer. This design is not in your Kiln account.",
         }
+
+    def test_renaming_it_twice_is_a_success_both_times(self, home, rename):
+        _file(home, 1)
+        rename(_refusal("NOT_FOUND"))
+
+        again = rename(_refusal("NOT_FOUND"))
+
+        assert again["status"] == "success" and again["on_this_computer"] == {"recipe_files_updated": 0}
+
+    @pytest.mark.parametrize("spelling", ["Pen-Cup", "./pen-cup", "pen-cup/"])
+    def test_another_spelling_of_its_id_is_a_miss_and_renames_nothing(self, home, rename, spelling):
+        _file(home, 1)
+        _record()
+        before = _names(home)
+
+        assert rename(_refusal("NOT_FOUND"), design_id=spelling) == _refusal("NOT_FOUND")
+
+        assert _names(home) == before
+
+    @pytest.mark.parametrize("held", ["an empty folder", "a piece of a split", "a file nothing can read"])
+    def test_a_folder_with_nothing_to_rename_is_a_miss(self, home, rename, held):
+        folder = _file(home, 1, name="left half", provenance={"piece_of": {"piece": 1}})
+        if held == "a piece of a split":
+            _record()
+        else:
+            for file in folder.iterdir():
+                file.unlink()
+        if held == "a file nothing can read":
+            (folder / ".kiln_recipe.json").write_text("{", encoding="utf-8")
+
+        assert rename(_refusal("NOT_FOUND")) == _refusal("NOT_FOUND")
 
     def test_a_design_kept_in_neither_place_is_still_a_miss(self, home, rename):
         assert rename(_refusal("NOT_FOUND")) == _refusal("NOT_FOUND")
@@ -324,3 +366,17 @@ class TestACopyThatIsBusy:
         out = rename(_refusal("NOT_FOUND"))
         assert out["status"] == "error" and out["code"] == "RENAME_FAILED" and out["retryable"] is True
         assert kept_name("pen-cup") == OLD
+
+    def test_records_that_cannot_be_written_are_said_in_plain_sentences(self, home, rename, monkeypatch):
+        _file(home, 1)
+        _record()
+
+        def locked(*_args: Any) -> int:
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(HistoryVault, "name_versions", locked)
+        out = rename(_renamed_in_the_account())
+        assert out["on_this_computer"]["said"] == (
+            "This computer's copy hasn't taken the new name yet. Kiln couldn't write to its own records just now. "
+            "Rename it again to finish."
+        )
