@@ -13,6 +13,12 @@ different job from the one it started watching -- a schedule written for
 one part must never pace another.  A printer that stops answering is asked
 again: its print may still be going.
 
+A printer that takes no speed while it prints, and a print Kiln cannot tell
+the layer of, are refused before anything is said to run
+(:func:`on_its_layer`).  A print whose layer is lost on the way has its
+schedule ended, with the reason.  A printer that counts its layers itself has
+none to say before the first one begins, and is waited for.
+
 For a print's first seconds a printer can go on showing the one before it:
 its name, its progress, its last layer.  Kiln's record of the print it has
 just started says which print that is, so a schedule asked for then begins
@@ -58,6 +64,10 @@ OUT_OF_REACH_LIMIT_S = 2 * 3600.0
 #: started on it, and how often it looks.
 CATCH_UP_S = 20.0
 CATCH_UP_LOOK_S = 1.0
+#: How long a print is given to be on a layer Kiln knows when its schedule is
+#: asked for, and how long it may go without one once the schedule runs.
+LAYER_WAIT_S = 3.0
+LAYER_UNKNOWN_LIMIT_S = 300.0
 #: The code of the refusal when it does not, and of a schedule called off
 #: before it began.
 NOT_SHOWN_YET = "PRINT_NOT_SHOWN_YET"
@@ -66,6 +76,22 @@ CALLED_OFF = "SPEED_SCHEDULE_CALLED_OFF"
 
 class ScheduleRefused(ValueError):
     """The schedule is not one this runner will run."""
+
+    code = "VALIDATION_ERROR"
+
+
+class CannotBePaced(ScheduleRefused):
+    """No schedule can set the speed of this print's layers; the message says
+    why, and what works instead."""
+
+    code = "PRINT_CANNOT_BE_PACED"
+
+
+#: What works on every printer, said beside that refusal.
+INSTEAD = (
+    "To print some layers slower or faster, choose the speeds before the part is sliced, which works on every "
+    "printer, or change the speed at the printer itself."
+)
 
 
 class CalledOff(Exception):
@@ -111,6 +137,8 @@ class RunState:
     active_segment: int | None = None
     error: str | None = None
     out_of_reach_since: float | None = None  # monotonic time the printer stopped answering
+    layer_seen: bool = False  # the print has been on a layer Kiln knew
+    layer_unknown_since: float | None = None  # monotonic time a printer that answers stopped giving one
     ended: str | None = None  # why the run stopped
     stop: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
@@ -183,6 +211,41 @@ def takes_presets(adapter: Any) -> bool:
     if not getattr(getattr(adapter, "capabilities", None), "can_send_gcode", True):
         return True
     return type(adapter).__name__.lower().startswith("bambu")
+
+
+def takes_a_speed(adapter: Any) -> bool:
+    """Whether *adapter* has a way to change the speed of a running print."""
+    capabilities = getattr(adapter, "capabilities", None)
+    return takes_presets(adapter) or bool(getattr(capabilities, "can_send_gcode", True))
+
+
+def counts_its_layers(adapter: Any) -> bool:
+    """Whether *adapter*'s printer says itself which layer it is on: from its
+    first layer on, so none before that means it has not begun one."""
+    return type(adapter).__name__.lower().startswith(("bambu", "duet"))
+
+
+def on_its_layer(adapter: Any, job: Any) -> Any:
+    """*job*, a reading of the print on *adapter*, once it says which layer
+    the print is on, waited for up to :data:`LAYER_WAIT_S`; as it is from a
+    printer that counts its layers (:func:`counts_its_layers`).  Raises
+    :class:`CannotBePaced` when it never does, and for a printer that takes
+    no speed from Kiln while it prints."""
+    if not takes_a_speed(adapter):
+        raise CannotBePaced(
+            "Kiln can't change this printer's speed while it prints, because the printer gives Kiln no way to ask for "
+            f"it, so it started no speed schedule and changed no speed. {INSTEAD}"
+        )
+    asked = time.time()
+    while getattr(job, "current_layer", None) is None and not counts_its_layers(adapter):
+        if not 0 <= time.time() - asked < LAYER_WAIT_S:
+            raise CannotBePaced(
+                "Kiln can't tell which layer this print is on, because it can't read that from this printer, so it "
+                f"started no speed schedule and changed no speed. {INSTEAD}"
+            )
+        time.sleep(CATCH_UP_LOOK_S)
+        job = adapter.get_job()
+    return job
 
 
 def set_speed(adapter: Any, percent: int) -> Any:
@@ -319,10 +382,26 @@ def _given_up(run: RunState) -> bool:
     return True
 
 
+def _lost_its_layer(run: RunState) -> bool:
+    """Note a look that gave no layer: ``True``, with why, once a print that
+    was on one has had none for :data:`LAYER_UNKNOWN_LIMIT_S`."""
+    now = time.monotonic()
+    if run.layer_unknown_since is None:
+        run.layer_unknown_since = now
+    if not run.layer_seen or now - run.layer_unknown_since < LAYER_UNKNOWN_LIMIT_S:
+        return False
+    run.ended = (
+        "Kiln can no longer tell which layer the print is on, so it sets no more speeds and the printer keeps the "
+        "last one"
+    )
+    return True
+
+
 def _tick(run: RunState, adapter: Any) -> bool:
     """One poll -- one state read, one job read: ``False`` when the run is over."""
     word = _state_word(adapter)
     if word in _OUT_OF_REACH:
+        run.layer_unknown_since = None  # counted over looks the printer answers
         return not _given_up(run)
     if word in _ENDED:
         run.ended = "the print ended"
@@ -341,7 +420,8 @@ def _tick(run: RunState, adapter: Any) -> bool:
         return True  # still getting ready: the layer it shows can be the last print's
     layer = getattr(job, "current_layer", None)
     if layer is None:
-        return True
+        return not _lost_its_layer(run)
+    run.layer_seen, run.layer_unknown_since = True, None
     index = segment_for(run.segments, int(layer))
     if index is None:
         return True
@@ -391,8 +471,8 @@ def ready(
     returns shows at this moment, which for one Kiln has just started is that
     print (:func:`wait_for_its_print`).  Nothing is sent until it is begun
     (:func:`begin`).  Refuses (``ScheduleRefused``) a schedule that is not
-    well formed, a printer that is not printing now and a print that is at
-    its end."""
+    well formed, a printer that is not printing now, a print that is at its
+    end and one no schedule can pace (:func:`on_its_layer`)."""
     segments = parse_segments(schedule)
     adapter = resolve()
     shown = wait_for_its_print(adapter)
@@ -406,6 +486,7 @@ def ready(
             "The printer says this print is at 100%, so there is nothing left to pace. If a new print has just "
             "begun, ask again in a minute."
         )
+    job = on_its_layer(adapter, job)
     run = RunState(
         segments=segments, printer_name=printer_name, past_the_melt_limit=bool(past_the_melt_limit),
         print_name=next(iter(getattr(job, "print_names", None) or ()), file),

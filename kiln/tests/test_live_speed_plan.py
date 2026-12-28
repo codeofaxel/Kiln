@@ -303,9 +303,17 @@ class TestPrintsItRefuses:
         monkeypatch.setattr(bridge, "_local", lambda fields, several=False: pytest.fail("asked"))
         assert "changed after it started" in self._refused(door, printer)
 
-    def test_a_printer_that_does_not_say_its_layer(self, sliced_here, asked, door):
-        assert "which layer" in self._refused(door, _Printer(layer=None))
-        assert asked == []
+    def test_a_printer_that_does_not_say_its_layer_is_not_pointed_at_steps_by_layer(
+        self, sliced_here, asked, door, monkeypatch,
+    ):
+        monkeypatch.setattr(runner, "LAYER_WAIT_S", 0.0)
+        printer = door(_Printer(layer=None))
+        out = server.run_speed_schedule("kiln")
+        assert out["success"] is False and out["error"]["code"] == bridge.LIVE_NOT_PLANNABLE
+        message = out["error"]["message"]
+        assert "can't tell which layer" in message and message.endswith(runner.INSTEAD)
+        assert bridge.LIVE_OWN_ROUTE not in message
+        assert asked == [] and server._speed_schedule_runs == {} and printer.sent == []
 
     def test_a_model_that_is_not_the_height_of_the_print(self, sliced_here, asked, door, tmp_path):
         sliced_here["models"] = [_box(tmp_path / "taller.stl", height=25.0)]

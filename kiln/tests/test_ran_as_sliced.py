@@ -204,7 +204,13 @@ def test_the_reasons_stay_on_this_computer(kiln_env):
 def test_a_speed_schedule_names_its_reason_before_its_first_segment(kiln_env):
     from kiln import speed_schedule_runner as runner
 
-    adapter = _Adapter()
+    class _OnItsFirstLayer(_Adapter):
+        def get_job(self):
+            job = super().get_job()
+            job.current_layer = 1
+            return job
+
+    adapter = _OnItsFirstLayer()
     adapter.start_print(_gcode(kiln_env))
 
     run = runner.start(

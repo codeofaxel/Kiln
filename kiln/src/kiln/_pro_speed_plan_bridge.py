@@ -293,8 +293,8 @@ _LIVE_WHY = {
         "what is printing. Kiln chose no speeds and left the printer as it is."
     ),
     "no_layer": (
-        "This printer does not report which layer it is on, so Kiln cannot tell which heights are still to "
-        "print. It chose no speeds and left the printer as it is."
+        "The printer has not said which layer it is on yet, which it does once its first layer begins. Kiln "
+        "chose no speeds and left the printer as it is. Ask again then."
     ),
     "layers_unread": (
         "Kiln could not match this print's layers to their heights in its file, so it chose no speeds and "
@@ -428,13 +428,17 @@ def live_schedule(adapter: Any) -> dict[str, Any]:
     from kiln.part_outlines import PartOutlinesError, outlines_by_height
     from kiln.printers.base import upload_scan_target
     from kiln.speed_by_height import read_gcode
-    from kiln.speed_schedule_runner import takes_presets, wait_for_its_print
+    from kiln.speed_schedule_runner import CannotBePaced, on_its_layer, takes_presets, wait_for_its_print
     from kiln.step_import import resolve_mesh_input
 
     wait_for_its_print(adapter)
     names, _record, job, why_not = running_print_names(adapter)
     if why_not:
         raise _live_refused("idle")
+    try:
+        job = on_its_layer(adapter, job)
+    except CannotBePaced as exc:
+        raise LivePlanRefused(str(exc)) from None
     files = _printed_files(names)
     if files is None:
         raise _live_refused("not_sliced_here")

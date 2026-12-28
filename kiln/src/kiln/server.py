@@ -15588,7 +15588,7 @@ def run_speed_schedule(
             ),
         }, floor, changed=any(seg["speed_percent"] != 100 for seg in floored) or any(j.lowered for j in floor))
     except runner.ScheduleRefused as exc:
-        return _error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
+        return _error_dict(_plain_words.sentence(exc), code=exc.code)
     except runner.CalledOff as exc:
         return _error_dict(str(exc), code=runner.CALLED_OFF, retryable=False)
     except (PrinterError, RuntimeError) as exc:
