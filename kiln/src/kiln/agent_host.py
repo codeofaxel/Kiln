@@ -250,6 +250,7 @@ _SHELL_MARKERS: tuple[tuple[str, str], ...] = (
     ("CLAUDECODE", "claude-code"),
     ("GEMINI_CLI", "gemini"),
     ("CODEX_THREAD_ID", "codex"),
+    ("HERMES_SESSION_ID", "hermes"),
 )
 #: Values that mean a marker or :data:`APP_ENV` is switched off, not set.
 _UNSET = frozenset({"", "0", "false", "no", "off"})
@@ -382,6 +383,18 @@ def _set(env: Any, name: str) -> str:
     return "" if value.lower() in _UNSET else value
 
 
+def apps_marked_in_shell(env: Any = None) -> frozenset[str]:
+    """Every app whose own marker (:data:`_SHELL_MARKERS`) this command's
+    environment carries, as words in :data:`APPS`.  What an app said itself
+    (:data:`APP_ENV`) is not read here, so it neither adds an app nor takes
+    one away.  Never raises."""
+    env = os.environ if env is None else env
+    try:
+        return frozenset(app for marker, app in _SHELL_MARKERS if _set(env, marker))
+    except Exception:  # noqa: BLE001 -- an environment that cannot be read marks no app
+        return frozenset()
+
+
 def app_from_shell(env: Any = None) -> str:
     """The app that ran this terminal command, as its word in
     :data:`APPS`, or ``""`` when nothing says, or more than one app's
@@ -398,7 +411,7 @@ def app_from_shell(env: Any = None) -> str:
             return ""
         if said:
             return app_word(said)
-        apps = {app for marker, app in _SHELL_MARKERS if _set(env, marker)}
+        apps = apps_marked_in_shell(env)
         if len(apps) != 1:
             return ""
         (app,) = apps

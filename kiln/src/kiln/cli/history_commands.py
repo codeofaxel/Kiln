@@ -23,6 +23,7 @@ from typing import Any
 
 import click
 
+from kiln.cli.asks_first import refuse_when_the_app_asks_first
 from kiln.served_answer import read_refusal
 
 
@@ -297,6 +298,7 @@ def _with_stayed(said: str, answer: dict[str, Any]) -> str:
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def cloud_push(design_id: str, branch_id: str | None, make_room: str | None, json_mode: bool) -> None:
     """Push BRANCH_ID of DESIGN_ID (main by default) to your Kiln account."""
+    refuse_when_the_app_asks_first(json_mode)
     from kiln.history_courier import push
 
     branch = _branch_id(design_id, branch_id) if branch_id else None
@@ -322,6 +324,9 @@ def cloud_auto_push(state: str, json_mode: bool) -> None:
     Off until you turn it on.  Designs locked to this computer
     (`kiln design lock`) are never saved there.
     """
+    # Turning it off and reading it are never held back.
+    if state == "on":
+        refuse_when_the_app_asks_first(json_mode)
     from kiln.history_courier import auto_push_setting
 
     answer = auto_push_setting(state)
