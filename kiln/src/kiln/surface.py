@@ -105,6 +105,12 @@ def get_surface() -> str:
     return _surface or UNKNOWN
 
 
+def declared_surface() -> str:
+    """The surface this process's own entry point declared, or
+    ``"unknown"``.  The environment is not read."""
+    return _surface or UNKNOWN
+
+
 def reset_surface() -> None:
     """Forget the declaration.  Test isolation only."""
     global _surface  # noqa: PLW0603

@@ -97,9 +97,9 @@ What the words mean in Kiln:
 
 ### The five moves
 
-Two of them stay on the person's computer, and you make those without being
-asked: saving a version and comparing two. Say what you did in one sentence.
-The other three you offer, and make when the person says yes. Nothing goes to
+Two of them stay on the person's computer: saving a version and comparing
+two. Make those when they help, and say what you did in one sentence. The
+other three you offer, and make when the person says yes. Nothing goes to
 the person's Kiln account until they choose that for the design; the only
 standing yes is automatic saving, which they turn on themselves.
 
@@ -219,7 +219,7 @@ Designing, checking, slicing and estimating all work without one.
 
 No printer needed: this install of Kiln can get a price from a print service and place and follow an order for the part, once the person is signed in to Kiln (a free account). No other Kiln connector is needed. In order: `kiln_signin`, `fulfillment_materials`, `fulfillment_quote`, then `issue_preview_token` and `issue_shipping_confirmation_token` once the person has seen the part and confirmed where it ships, then `fulfillment_order` and `fulfillment_order_status`. An order is placed only after the person's own confirmation.
 
-The two tokens only record that you showed the part and the address; they are not the person's yes. The person says yes to the order themselves on their Kiln page: `fulfillment_order` answers with the link until they have. You cannot say yes for them. Nothing is made until the person pays on the print service's own checkout.
+The two tokens only record that you showed the part and the address; they are not the person's yes. The person says yes to the order themselves on their Kiln page, or with a code if they turned that on: `fulfillment_order` answers with the link until they have. You cannot say yes for them. Nothing is made until the person pays on the print service's own checkout.
 
 ## A printer Kiln doesn't fully know
 

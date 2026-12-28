@@ -57,9 +57,11 @@ package changes them:
   that print yourself: in the question Hermes shows you, with Approve in Kiln
   on your phone, or with a code Kiln shows on this computer's screen that you
   type into the chat. The AI cannot say yes for you, and a preview alone
-  starts nothing.
+  starts nothing. A program that can see this computer's screen could read
+  that code; Approve on your phone has no such limit.
 - **An order** with a print service is placed only after you say yes to it
-  yourself on your Kiln page; Kiln gives the link. Kiln's servers hold that
+  yourself on your Kiln page (Kiln gives the link), or with a code if you
+  have turned that on yourself. Kiln's servers hold that
   rule, so it is the same from a tool and from a terminal. Nothing is made
   until you pay on the print service's own checkout.
 - **Heat, movement and G-code** stay inside the limits Kiln holds for your
@@ -68,9 +70,12 @@ package changes them:
   Kiln account.
 
 **The terminal is yours.** Commands this page or Kiln names are for you to
-type. When Hermes' agent runs a Kiln command in a terminal that would heat or
-move a printer, send G-code, or send a design to your Kiln account, Kiln does
-not run it and says to ask in the chat, where Hermes asks you first.
+type. Hermes marks every command its agent runs, and for those Kiln runs only
+commands that read, stop, pause or cancel. Anything else, such as heating,
+moving, printing, uploading or opening a standing yes, is refused with a note
+to ask in the chat, where Hermes asks you first. This holds for an agent that
+leaves Hermes' mark in place; Hermes' own command approvals are what ask
+about a terminal.
 
 ## When a print starts without a new question
 
@@ -92,6 +97,9 @@ them.
 - **More of a print you approved.** Copies of the approved part on one plate,
   one object out of an approved plate, and picking up a print that stopped
   partway all run under the yes you already gave.
+- **A folder you told Kiln to watch.** Kiln's `ingest watch --auto-queue`
+  command, started by you in your own terminal, prints each file dropped in
+  that folder.
 - **Your Kiln account.** A yes you give on your Kiln account page, or a
   permission you grant there for a set time and set printers.
 - **Three settings**, all off here:

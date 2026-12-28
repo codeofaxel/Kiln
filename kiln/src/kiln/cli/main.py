@@ -72,7 +72,6 @@ try:
 except ImportError:
     GenerationError = Exception  # type: ignore[misc,assignment]
 
-from kiln.cli.asks_first import refuse_when_the_app_asks_first
 from kiln.cli.auth_commands import register_auth_cli
 from kiln.cli.bridge_commands import register_bridge_cli
 from kiln.cli.config import (
@@ -2003,8 +2002,15 @@ class _DidYouMeanGroup(click.Group):
 
     def invoke(self, ctx: click.Context) -> Any:
         """Run a command, keeping which file each model it wrote was made from
-        (:mod:`kiln.made_from`): every terminal command passes here."""
+        (:mod:`kiln.made_from`): every terminal command passes here.
+
+        First, a command typed by an app that asks the person before each
+        thing Kiln does is refused unless it is one that runs for such an
+        app (:mod:`kiln.cli.asks_first`)."""
         from kiln import made_from
+        from kiln.cli.asks_first import refuse_what_the_app_would_ask_about
+
+        refuse_what_the_app_would_ask_about(self, ctx)
 
         typed = [*getattr(ctx, "_protected_args", ()), *ctx.args]
         with made_from.command(typed[0] if typed else "", [part for word in typed for part in (word, word.partition("=")[2])]):
@@ -4408,7 +4414,6 @@ def calibrate(ctx: click.Context, json_mode: bool, options: tuple[str, ...]) -> 
     Ends with 0 when it worked, 1 when it did not, and 2 when the command
     went out but Kiln could not confirm what the printer did.
     """
-    refuse_when_the_app_asks_first(json_mode)
     try:
         adapter = _get_adapter_from_ctx(ctx)
         from kiln.gcode import calibration_refusal
@@ -4504,7 +4509,6 @@ def _hardware_lines(note: dict) -> list[str]:
 @click.pass_context
 def resume(ctx: click.Context, json_mode: bool, force: bool, hardware_confirmed: bool) -> None:
     """Resume a paused print job."""
-    refuse_when_the_app_asks_first(json_mode)
     try:
         safety_printer = _resolve_emergency_printer_name(ctx)
         estop_status = _emergency_latch_status(safety_printer)
@@ -4892,10 +4896,6 @@ def temp(
     With no flags, shows current temperatures.  Pass --tool and/or --bed to
     set target temperatures.
     """
-    # Reading temperatures and turning a heater off are never held back;
-    # any other target is held back, one that is not a number included.
-    if any(target is not None and not target <= 0 for target in (tool_temp, bed_temp)):
-        refuse_when_the_app_asks_first(json_mode)
     try:
         adapter = _get_adapter_from_ctx(ctx)
 
@@ -5128,7 +5128,6 @@ def _wait_for_cooldown(result: dict, json_mode: bool) -> None:
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def filament_load(slot, material, temperature, length_mm, wait_seconds, keep_hot, printer_name, json_mode) -> None:
     """Feed filament to the nozzle."""
-    refuse_when_the_app_asks_first(json_mode)
     try:
         from kiln.plugins.filament_handling_tools import load_filament as _load
 
@@ -5156,7 +5155,6 @@ def filament_load(slot, material, temperature, length_mm, wait_seconds, keep_hot
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def filament_unload(material, temperature, length_mm, wait_seconds, keep_hot, printer_name, json_mode) -> None:
     """Pull filament out of the hotend."""
-    refuse_when_the_app_asks_first(json_mode)
     try:
         from kiln.plugins.filament_handling_tools import unload_filament as _unload
 
@@ -5185,7 +5183,6 @@ def filament_unload(material, temperature, length_mm, wait_seconds, keep_hot, pr
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def filament_purge(length_mm, material, temperature, slot, wait_seconds, keep_hot, printer_name, json_mode) -> None:
     """Heat and extrude a short length — the clog test."""
-    refuse_when_the_app_asks_first(json_mode)
     try:
         from kiln.plugins.filament_handling_tools import purge_filament as _purge
 
@@ -5216,7 +5213,6 @@ def filament_purge(length_mm, material, temperature, slot, wait_seconds, keep_ho
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 def filament_wipe(material, temperature, slot, wait_seconds, keep_hot, plate_clear, step, plan_only, printer_name, json_mode) -> None:
     """Clean the nozzle tip on the printer's own wipe pad (refused where Kiln has no verified position)."""
-    refuse_when_the_app_asks_first(json_mode)
     try:
         from kiln.plugins.filament_handling_tools import wipe_nozzle as _wipe
 
@@ -5251,7 +5247,6 @@ def home_cmd(axes, wait_seconds, step, plan_only, plate_clear, printer_name, jso
     print runs or is paused; a vendor-cited sequence where Kiln has one for
     the model, the generic G28 and an honest "path unknown" elsewhere.
     """
-    refuse_when_the_app_asks_first(json_mode)
     from kiln.server import ensure_runtime_config
 
     ensure_runtime_config()
@@ -5293,7 +5288,6 @@ def park_cmd(wait_seconds, step, plan_only, plate_clear, printer_name, json_mode
     knows. Use --plan first, then --step 1, 2, ... with someone beside the
     machine.
     """
-    refuse_when_the_app_asks_first(json_mode)
     from kiln.server import ensure_runtime_config
 
     ensure_runtime_config()
@@ -5611,7 +5605,6 @@ def gcode(ctx: click.Context, commands: tuple, past_the_melt_limit: bool, json_m
     Commands are validated before sending.  Pass multiple commands as
     separate arguments or as a single newline-separated string.
     """
-    refuse_when_the_app_asks_first(json_mode)
     from kiln.gcode import validate_commands
 
     try:

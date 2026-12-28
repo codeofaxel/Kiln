@@ -123,6 +123,8 @@ def test_the_skill_never_sends_hermes_to_a_terminal() -> None:
     assert "kiln install-mcp" not in skill
     assert "from the kiln CLI" not in skill
     assert "Never run a `kiln` command in a terminal" in skill
+    typed = re.findall(r"`(?:uvx [^`]*)?kiln [a-z][^`]*`|^\s*(?:uvx|pip|kiln) .*$", skill, flags=re.M)
+    assert not typed, f"the packaged skill shows the agent a command to type: {typed}"
 
 
 def test_the_skill_keeps_designs_on_the_computer_until_the_person_chooses() -> None:
@@ -169,6 +171,8 @@ def test_the_readme_names_every_way_a_print_starts_unasked() -> None:
     )
     for label in (label for _value, label in print_consent.DIALOG_CHOICES[1:3]):
         assert label in readme.replace("\n  ", " ")
+    for words in ("A folder you told Kiln to watch", "KILN_AUTO_PRINT_GENERATED"):
+        assert words in readme
     assert "Kiln asks before every print." not in readme
 
 

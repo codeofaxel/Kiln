@@ -303,7 +303,16 @@ class NotAPerson(RuntimeError):
 
 
 def person_at_terminal() -> bool:
-    """A terminal with a person at both ends of it."""
+    """A terminal with a person at both ends of it.  A terminal command run
+    by an app that asks the person before each thing Kiln does is not one,
+    whatever kind of terminal the app gave it."""
+    try:
+        from kiln.cli.asks_first import typed_by_an_app_that_asks_first
+
+        if typed_by_an_app_that_asks_first():
+            return False
+    except Exception:  # noqa: BLE001 -- what cannot be told leaves the terminal test to decide
+        pass
     try:
         return sys.stdin.isatty() and sys.stdout.isatty()
     except Exception:  # noqa: BLE001 — a closed stream is not a person
