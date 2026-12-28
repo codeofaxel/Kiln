@@ -317,19 +317,12 @@ def test_a_model_with_no_colors_goes_on_to_be_sliced_only_under_such_a_permissio
     assert ask(ams_mapping=[132, 133]) is False
 
 
-def test_a_model_with_no_colors_is_really_sliced_and_started(bench) -> None:
-    """One call, a real slice, for a model that names no color."""
-    import os
-
-    from tests import _stated_files as files  # noqa: E402
-
-    if not os.access(files.BAMBU_STUDIO, os.X_OK):
-        pytest.skip("BambuStudio not installed: nothing to slice this printer's files with")
-    b = bench()
-    b.window()
+def _a_model_that_names_no_color(b: Bench) -> str:
+    """Two boxes, one on each of two filaments, with every color statement taken out."""
     import trimesh
 
     from kiln.multicolor_3mf import ColorPart, compose_multicolor_3mf
+    from tests import _stated_files as files
 
     box = b.folder / "box.stl"
     trimesh.creation.box(extents=(20, 20, 6)).export(box)
@@ -338,12 +331,61 @@ def test_a_model_with_no_colors_is_really_sliced_and_started(bench) -> None:
         [ColorPart(stl_path=str(box), extruder=n + 1, name=f"part {n + 1}", color=files.STATED[n], x=80 + 60 * n, y=120)
          for n in range(2)], str(composed), printer_id="bambu_p3c",
     ).get("success")
-    model = files.without_any_color(composed, b.folder / "toy.3mf")
-    done = b.shop.call(
-        "slice_and_print", input_path=str(model), printer_name=PRINTER, printer_id="bambu_p3c", material="PLA",
-        preview_token=b.shop.token(str(model)),
+    return str(files.without_any_color(composed, b.folder / "toy.3mf"))
+
+
+def _slice_and_print(b: Bench, model: str) -> dict[str, Any]:
+    return b.shop.call(
+        "slice_and_print", input_path=model, printer_name=PRINTER, printer_id="bambu_p3c", material="PLA",
+        preview_token=b.shop.token(model),
     )
+
+
+def _needs_bambu_studio() -> None:
+    import os
+
+    from tests import _stated_files as files
+
+    if not os.access(files.BAMBU_STUDIO, os.X_OK):
+        pytest.skip("BambuStudio not installed: nothing to slice this printer's files with")
+
+
+def test_a_model_with_no_colors_is_really_sliced_and_started(bench) -> None:
+    """One call, a real slice, for a model that names no color, on an
+    install that holds this printer's record."""
+    from kiln.maker_slicer import maker_writes_whole_file
+    from kiln.slicer_profiles import nozzle_record_of, resolve_slicer_profile
+
+    _needs_bambu_studio()
+    record = nozzle_record_of(resolve_slicer_profile("bambu_p3c"))
+    if not maker_writes_whole_file(record, "bambu_studio", filaments=2):
+        pytest.skip("no record for bambu_p3c here: public CI holds no real printer's profile")
+    b = bench()
+    b.window()
+    done = _slice_and_print(b, _a_model_that_names_no_color(b))
     assert b.asked == [] and b.sent == [[132, 133]], done
+
+
+def test_with_no_record_of_the_printer_nothing_is_sent_and_the_reply_says_what_brings_one(
+    signed_out_install, bench,
+) -> None:
+    """The same call on an install that is signed out and holds no record of
+    this printer: nothing is sent, nobody is asked, and the reply says why
+    and what to do."""
+    _needs_bambu_studio()
+    b = bench()
+    b.window()
+    done = _slice_and_print(b, _a_model_that_names_no_color(b))
+    assert b.asked == [] and b.sent == [], done
+    assert done.get("success") is False and done["error"]["code"] == "NO_OWN_START_SEQUENCE", done
+    said = done["error"]["message"]
+    assert "Nothing was sent to the printer." in said
+    # The reason is the one that holds on this install, and so is the step.
+    assert "Kiln can't get this printer's record right now (Kiln is signed out)" in said
+    assert "sign in and slice the part again (a free account is enough)" in said
+    assert "With that record, and Bambu Studio installed and up to date" in said
+    # What is said to an install that holds the record is not said here.
+    assert "Slice the part again with Bambu Studio installed" not in said
 
 
 # --- what is asked of Kiln's servers, and what their answer is held to ---------
