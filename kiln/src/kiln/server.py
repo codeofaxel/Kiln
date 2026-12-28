@@ -15389,6 +15389,88 @@ def _set_speed_percent(percent: Any, printer_name: str | None, past: bool = Fals
 #: Written only once a printer resolved on this process; the hosted server
 #: resolves none (kiln_pro's registry switch), so it never holds one.
 _speed_schedule_runs: dict[str, Any] = {}
+#: The newest schedule asked for on each printer that has not begun yet
+#: (:class:`kiln.speed_schedule_runner.Ask`), kept as the runs are.
+_speed_schedule_asks: dict[str, Any] = {}
+#: Held to read or change the two together, never while a printer is asked
+#: anything.
+_speed_schedule_lock = threading.Lock()
+
+
+def _speed_schedule_status(printer: str) -> dict[str, Any]:
+    """What the schedule running on *printer* has set so far, and what one
+    asked for there that has not begun is waiting for."""
+    with _speed_schedule_lock:
+        run, ask = _speed_schedule_runs.get(printer), _speed_schedule_asks.get(printer)
+    out: dict[str, Any] = {"success": True, "active": False, "printer_name": printer}
+    if run is not None:
+        out |= run.to_dict()
+        out["active"] = out["running"]
+    if ask is not None:
+        out |= {"waiting": True, "message": f"A speed schedule is {ask.doing()}. It has changed no speed yet."}
+    elif run is None:
+        out["message"] = "No speed schedule is running on this printer."
+    return out
+
+
+def _stop_speed_schedule(printer: str) -> dict[str, Any]:
+    """End the schedule running on *printer*, and call off one asked for there
+    that has not begun."""
+    from kiln import speed_schedule_runner as runner
+
+    with _speed_schedule_lock:
+        run, ask = _speed_schedule_runs.get(printer), _speed_schedule_asks.pop(printer, None)
+        doing = ask.doing() if ask is not None else ""
+        if ask is not None:
+            ask.called_off = "This speed schedule was stopped before it began, so it changed no speed."
+    out: dict[str, Any] = {"success": True, "active": False, "printer_name": printer}
+    said: list[str] = []
+    if run is not None:
+        runner.stop(run)
+        with _speed_schedule_lock:
+            if _speed_schedule_runs.get(printer) is run:
+                del _speed_schedule_runs[printer]
+        out |= run.to_dict()
+        said.append("Speed schedule stopped. The printer stays at the last speed set.")
+    if ask is not None:
+        said.append(f"The speed schedule that was {doing} is canceled. It changed no speed.")
+    if said:
+        _audit("run_speed_schedule", "stopped", details={"printer": printer})
+    out["message"] = " ".join(said) or "No speed schedule is running on this printer."
+    return out
+
+
+def _ask_for_speed_schedule(printer: str) -> Any:
+    """A schedule asked for on *printer*, the newest there from now on: an
+    older one that has not begun is called off."""
+    from kiln import speed_schedule_runner as runner
+
+    ask = runner.Ask()
+    with _speed_schedule_lock:
+        older = _speed_schedule_asks.get(printer)
+        if older is not None:
+            older.called_off = (
+                "A newer speed schedule was asked for before this one began, so this one was dropped and changed no speed."
+            )
+        _speed_schedule_asks[printer] = ask
+    return ask
+
+
+def _begin_speed_schedule(printer: str, ask: Any, run: Any, resolve: Callable[[], Any]) -> None:
+    """Begin *run*, which *ask* asked for, as the one schedule on *printer*.
+    The one running there is over first.  Raises
+    :class:`kiln.speed_schedule_runner.CalledOff`, beginning nothing, when a
+    stop or a newer ask has come in since."""
+    from kiln import speed_schedule_runner as runner
+
+    running = _speed_schedule_runs.get(printer)
+    if running is not None:
+        ask.raise_if_called_off()
+        runner.stop(running)
+    with _speed_schedule_lock:
+        ask.raise_if_called_off()
+        _speed_schedule_runs[printer] = runner.begin(run, resolve)
+        del _speed_schedule_asks[printer]
 
 
 @mcp.tool(annotations=destructive("Run a speed schedule"))
@@ -15444,27 +15526,19 @@ def run_speed_schedule(
         return _error_dict(f"action must be run, status or stop, got {action!r}.", code="VALIDATION_ERROR")
     from kiln import speed_schedule_runner as runner
 
+    def resolve() -> Any:
+        return _resolve_control_target(printer_name)[0]
+
+    ask = None
     try:
         try:
             _adapter, target_name = _resolve_control_target(printer_name)
         except PrinterNotFoundError:
             return _unknown_printer_error(printer_name, "run a speed schedule on")
-        run = _speed_schedule_runs.get(target_name)
         if action == "status":
-            if run is None:
-                return {"success": True, "active": False, "printer_name": target_name,
-                        "message": "No speed schedule is running on this printer."}
-            return {"success": True, "active": run.to_dict()["running"], **run.to_dict()}
+            return _speed_schedule_status(target_name)
         if action == "stop":
-            if run is None:
-                return {"success": True, "active": False, "printer_name": target_name,
-                        "message": "No speed schedule is running on this printer."}
-            runner.stop(run)
-            _speed_schedule_runs.pop(target_name, None)
-            _audit("run_speed_schedule", "stopped", details={"printer": target_name})
-            return {"success": True, "active": False, **run.to_dict(),
-                    "message": "Speed schedule stopped. The printer stays at the last speed set."}
-        chosen: dict[str, Any] | None = None
+            return _stop_speed_schedule(target_name)
         if isinstance(schedule, str):
             from kiln import _pro_speed_plan_bridge as speed_plan
 
@@ -15473,6 +15547,12 @@ def run_speed_schedule(
                     'schedule is a list of steps, or "kiln" to have Kiln choose them for the print running now.',
                     code="VALIDATION_ERROR",
                 )
+        else:
+            runner.parse_segments(schedule)  # a malformed one is refused before it waits or replaces another
+        ask = _ask_for_speed_schedule(target_name)
+        runner.wait_for_its_print(_adapter, ask)
+        chosen: dict[str, Any] | None = None
+        if isinstance(schedule, str):
             try:
                 chosen = speed_plan.live_schedule(_adapter)
             except speed_plan.LivePlanRefused as refused:
@@ -15488,41 +15568,39 @@ def run_speed_schedule(
                         "schedule and left the speed as it is."
                     ),
                 }
-        try:
-            floored, floor = runner.floor_schedule(
-                _adapter, schedule, past_the_melt_limit=past_the_melt_limit is True,
-            )
-        except runner.ScheduleRefused as exc:
-            return _error_dict(str(exc), code="VALIDATION_ERROR")
-        if run is not None:
-            runner.stop(run)
-            _speed_schedule_runs.pop(target_name, None)
-        try:
-            started = runner.start(
-                floored, lambda: _resolve_control_target(printer_name)[0], printer_name=target_name,
-                past_the_melt_limit=past_the_melt_limit is True,
-            )
-        except runner.ScheduleRefused as exc:
-            return _error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
-        _speed_schedule_runs[target_name] = started
-        _audit("run_speed_schedule", "started", details={"printer": target_name, "segments": len(started.segments)})
+        floored, floor = runner.floor_schedule(_adapter, schedule, past_the_melt_limit=past_the_melt_limit is True)
+        run = runner.ready(
+            floored, resolve, printer_name=target_name, past_the_melt_limit=past_the_melt_limit is True,
+        )
+        _begin_speed_schedule(target_name, ask, run, resolve)
+        _audit("run_speed_schedule", "started", details={"printer": target_name, "segments": len(run.segments)})
         from kiln import live_speed_floor
 
+        its_print = fence(run.print_name) if run.print_name else "the print on it now (the printer gives it no name)"
         return live_speed_floor.reply({
-            "success": True, "active": True, **started.to_dict(),
+            "success": True, "active": True, **run.to_dict(),
             **({"speed_plan": chosen} if chosen is not None else {}),
             "message": (
                 ("Kiln chose this schedule from the part's shape. " if chosen is not None else "")
-                + f"A speed schedule is running on {target_name}: {len(started.segments)} step(s), "
+                + f"A speed schedule is running on {target_name} for {its_print}: {len(run.segments)} step(s), "
                 f"the layer checked every {runner.POLL_INTERVAL_S:g}s. It stops on its own when "
                 "the print ends or another print starts; `run_speed_schedule(action=\"stop\")` stops it."
             ),
         }, floor, changed=any(seg["speed_percent"] != 100 for seg in floored) or any(j.lowered for j in floor))
+    except runner.ScheduleRefused as exc:
+        return _error_dict(_plain_words.sentence(exc), code="VALIDATION_ERROR")
+    except runner.CalledOff as exc:
+        return _error_dict(str(exc), code=runner.CALLED_OFF, retryable=False)
     except (PrinterError, RuntimeError) as exc:
         return _printer_failure(exc, "start the speed schedule", printer_name=printer_name)
     except Exception as exc:
         logger.exception("Unexpected error in run_speed_schedule")
         return _error_dict(f"Kiln couldn't start the speed schedule: {_plain_words.said(exc)}.", code="INTERNAL_ERROR")
+    finally:
+        if ask is not None:
+            with _speed_schedule_lock:
+                if _speed_schedule_asks.get(target_name) is ask:
+                    del _speed_schedule_asks[target_name]
 
 
 @mcp.tool(annotations=read_only("Get print speed"))

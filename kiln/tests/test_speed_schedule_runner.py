@@ -34,12 +34,14 @@ class _Printer:
         self.sent: list[str] = []
         self.presets: list[str] = []
         self.refuse = False
+        self.looks = 0
 
     def get_state(self):
         return PrinterState(state=self.state, connected=True, tool_temp_actual=200.0,
                             tool_temp_target=200.0, bed_temp_actual=60.0, bed_temp_target=60.0)
 
     def get_job(self):
+        self.looks += 1
         layer = self.layers.pop(0) if len(self.layers) > 1 else self.layers[0]
         return JobProgress(file_name=self.file_name, completion=10.0, current_layer=layer,
                            total_layers=100, job_id=self.job_id, print_time_seconds=120)
@@ -71,6 +73,14 @@ def _run_until_done(printer, schedule=SCHEDULE, **kw):
     return run
 
 
+def _until_looked(printer: _Printer, times: int) -> None:
+    """Return once *printer* has been asked for its job *times* times: every speed due at the looks before is set."""
+    by = time.monotonic() + 30.0
+    while printer.looks < times:
+        assert time.monotonic() < by, f"asked only {printer.looks} times"
+        time.sleep(0.002)
+
+
 class TestTheSchedule:
     @pytest.mark.parametrize(
         "schedule",
@@ -100,7 +110,7 @@ class TestTheRun:
     def test_each_segment_is_set_once_as_the_print_reaches_it(self):
         printer = _Printer([1, 1, 2, 6, 7, 11, 12, 12])  # the first read is the start's own
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
-        time.sleep(0.2)
+        _until_looked(printer, 12)
         runner.stop(run)
         assert printer.sent == ["M220 S100", "M220 S140", "M220 S80"]
         assert [pct for _l, pct in run.applied] == [100, 140, 80]
@@ -108,7 +118,7 @@ class TestTheRun:
     def test_a_bambu_takes_the_nearest_preset(self):
         printer = BambuPrinter([1, 1, 6, 11, 11])
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
-        time.sleep(0.15)
+        _until_looked(printer, 9)
         runner.stop(run)
         assert printer.presets == ["standard", "sport", "standard"] and printer.sent == []  # 80% is nearer standard than silent
 
@@ -121,7 +131,7 @@ class TestTheRun:
             return printer
 
         run = runner.start(SCHEDULE, resolve, poll_s=0.005)
-        time.sleep(0.2)
+        run.thread.join(30)
         assert not run.thread.is_alive() and run.ended == "the print ended"
 
     def test_it_stops_the_moment_a_different_print_appears(self):
@@ -134,7 +144,7 @@ class TestTheRun:
             return printer
 
         run = runner.start(SCHEDULE, resolve, poll_s=0.005)
-        time.sleep(0.2)
+        run.thread.join(30)
         assert not run.thread.is_alive()
         assert "different print" in run.ended
         assert "M220 S140" not in printer.sent  # the other print was never paced
@@ -154,7 +164,7 @@ class TestTheRun:
     def test_a_backend_naming_no_job_is_not_read_as_a_different_one(self):
         printer = _Printer([1, 1, 6, 6], job_id=None, file_name=None)
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
-        time.sleep(0.1)
+        _until_looked(printer, 8)
         alive = run.thread.is_alive()
         runner.stop(run)
         assert alive and printer.sent == ["M220 S100", "M220 S140"]
@@ -167,14 +177,14 @@ class TestTheRun:
         printer = _Printer([1, 6, 6])
         printer.refuse = True
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
-        time.sleep(0.1)
+        _until_looked(printer, 7)
         runner.stop(run)
         assert run.error and "refused" in run.error and run.applied == []
 
     def test_stop_ends_the_thread_and_sends_nothing(self):
         printer = _Printer([3, 3, 3])
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
-        time.sleep(0.05)
+        _until_looked(printer, 6)
         runner.stop(run)
         assert not run.thread.is_alive() and run.ended == "stopped"
         assert printer.sent == ["M220 S100"]  # the segment the print was already in
@@ -184,6 +194,7 @@ class TestTheRun:
 # -- a print's first seconds ---------------------------------------------------
 
 PRINTING, PAUSED, BUSY, OFFLINE = PrinterStatus.PRINTING, PrinterStatus.PAUSED, PrinterStatus.BUSY, PrinterStatus.OFFLINE
+IDLE = PrinterStatus.IDLE
 LAST, THIS, NEXT = "yesterday.gcode", "bracket.gcode", "vase.gcode"
 NUMBERS = {LAST: "1", THIS: "2", NEXT: "3"}
 #: What a printer calls its print by: ``(its name, its number)``.
@@ -331,10 +342,14 @@ class TestAPrintsFirstSeconds:
         ("shown", "said"),
         [
             ((PRINTING, _job(LAST, 100.0, 100)), LAST), ((PRINTING, _job(NEXT, 5.0, 8)), NEXT),
-            ((PRINTING, _job(THIS, 100.0, 100)), "a finished print"), ((PRINTING, _job(THIS, 0.0, 20)), "layer 20 of the last print"),
+            ((PRINTING, _job(THIS, 100.0, 100)), "a finished print"), ((PRINTING, _job(THIS, 0.0, 20)), "already shows layer 20"),
             ((PRINTING, JobProgress()), "doesn't say yet what it is printing"), ((OFFLINE, JobProgress()), "isn't answering"),
+            ((IDLE, _job(LAST, 43.0, 37)), "says it isn't printing"), ((IDLE, JobProgress()), "says it isn't printing"),
         ],
-        ids=["the last print", "a print of somebody else's", "the same file, finished", "the last print's layer", "nothing", "silence"],
+        ids=[
+            "the last print", "a print of somebody else's", "the same file, finished", "the last print's layer", "nothing", "silence",
+            "not printing, and the last print", "not printing, and nothing",
+        ],
     )
     def test_a_print_not_shown_in_time_is_said_and_asking_again_in_a_minute_works(self, shown, said, clock):
         printer = _ByTheClock(clock, (0, *shown), (70, PRINTING, _job(THIS, 2.0, 1)))
@@ -347,6 +362,30 @@ class TestAPrintsFirstSeconds:
         assert clock.at <= runner.CATCH_UP_S and printer.sent == []
 
         clock.now += 60.0
+        _goes_on(runner.start(WHOLE, lambda: printer), clock, 30)
+        assert _speeds(printer) == [("M220 S100", 1)]
+
+    @pytest.mark.parametrize("idle_for", [0.0, 3.0], ids=["for one look", "for a few seconds"])
+    def test_a_printer_that_says_idle_at_first_is_waited_for_and_never_paced_by_the_last_prints_layer(self, idle_for, clock):
+        class IdleAtFirst(_ByTheClock):
+            asked = 0
+
+            def get_state(self):
+                self.asked += 1
+                shown = super().get_state()
+                shown.state = IDLE if self.asked == 1 or clock.at < idle_for else shown.state
+                return shown
+
+        printer = IdleAtFirst(clock, (0, PRINTING, _job(LAST, 43.0, 37)), (6, PRINTING, _job(THIS, 3.0, 1)))
+        _kiln_starts(THIS)
+        _goes_on(runner.start(WHOLE, lambda: printer), clock, 30)
+        assert _speeds(printer) == [("M220 S100", 1)]
+
+    def test_a_print_slow_to_begin_is_never_paced_by_the_layer_the_same_file_ended_on(self, clock):
+        left_over, own = _job(THIS, 43.0, 37), _job(THIS, 3.0, 1)
+        printer = _ByTheClock(clock, (0, IDLE, left_over), (63, PRINTING, left_over), (67, PRINTING, own))
+        _kiln_starts(THIS)
+        clock.now += 50.0
         _goes_on(runner.start(WHOLE, lambda: printer), clock, 30)
         assert _speeds(printer) == [("M220 S100", 1)]
 
