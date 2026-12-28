@@ -26634,6 +26634,12 @@ def _register_pro_tool_stubs(mcp_instance) -> None:
                     from kiln.history_vault import after_served_archive
 
                     answer = after_served_archive(answer, call, archived=_name == "archive_design")
+                if _name == "rename_design":
+                    # The servers named the account's copy; this computer's
+                    # copy takes the name too, so a push keeps it.
+                    from kiln.history_vault import after_served_rename
+
+                    answer = after_served_rename(answer, call)
                 if _name == "print_video_choice":
                     # A yes while the print it was asked about still runs
                     # films the rest of that print here, on this computer.

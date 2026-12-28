@@ -794,6 +794,24 @@ class HistoryVault:
             self._conn.commit()
         return {"branches": len(branch_ids), "versions": max(versions, 0)}
 
+    def name_versions(self, design_id: str, name: str) -> None:
+        """Record every version of *design_id* kept here under *name*; a piece
+        of a split keeps its own."""
+        from kiln.design_recipe import is_a_piece
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT version_id, recipe FROM versions WHERE design_id = ?", (design_id,)
+            ).fetchall()
+            for row in rows:
+                recipe = json.loads(row["recipe"])
+                if isinstance(recipe, dict) and not is_a_piece(recipe):
+                    self._conn.execute(
+                        "UPDATE versions SET recipe = ? WHERE version_id = ?",
+                        (_canonical({**recipe, "name": name}), row["version_id"]),
+                    )
+            self._conn.commit()
+
     def versions_with_a_hash(self) -> set[str]:
         """The id of every version whose model's hash is on record."""
         rows = self._conn.execute("SELECT version_id FROM versions WHERE COALESCE(mesh_sha256, '') <> ''").fetchall()
@@ -2251,7 +2269,117 @@ def after_served_archive(answer: Any, call: dict[str, Any], *, archived: bool) -
     }
 
 
+def mark_renamed_here(design_id: Any, name: str) -> int | None:
+    """Give this computer's copy of *design_id* the name *name*.
+
+    Every version kept here takes it, in its recipe file and in these
+    records, so the next version saved here and the next push carry it too.
+    A piece of a split keeps its own name.  The design's id, its folder, what
+    it is synced with and which version is its newest stay as they are.
+    Returns how many files changed, or ``None`` when this computer keeps no
+    such design.
+    """
+    from contextlib import nullcontext
+
+    from kiln.design_recipe import is_a_piece
+    from kiln.held_versions import _history
+    from kiln.version_numbers import numbers_lock
+
+    folder = _design_folder(design_id)
+    if folder is None:
+        return None
+    here = folder.is_dir()
+    vault = _history()
+    try:
+        recorded = vault is not None and bool(vault.version_ids(design_id))
+        if not here and not recorded:
+            return None
+        changed = 0
+        # Under the lock a save holds, so no file is written over a newer one.
+        with numbers_lock(folder) if here else nullcontext():
+            for path in folder.glob(".kiln_recipe*.json"):
+                recipe = _read(path)
+                if not recipe or is_a_piece(recipe) or recipe.get("name") == name:
+                    continue
+                dated = path.stat()
+                part = path.with_name(f"{path.name}.{os.getpid()}.part")
+                part.write_text(
+                    json.dumps({**recipe, "name": name}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                )
+                # A rename is not an edit: each file keeps its place in time
+                # (a microsecond on, so a reader that kept it reads it again).
+                os.utime(part, ns=(dated.st_atime_ns, dated.st_mtime_ns + 1000))
+                os.replace(part, path)
+                changed += 1
+            if recorded:
+                vault.name_versions(design_id, name)
+        return changed
+    finally:
+        if vault is not None:
+            vault.close()
+
+
+def after_served_rename(answer: Any, call: dict[str, Any]) -> Any:
+    """A rename Kiln's servers answered, kept on this computer too.
+
+    The servers name the account's copy, whose id never changes.  When they
+    did, or when the design is not in the account at all, this computer's
+    copy takes the same name and the answer says so under
+    ``on_this_computer``.  A folder synced with a different design
+    (:mod:`kiln.design_tie`) keeps its name.  Any other answer (offline,
+    signed out, refused) changes nothing here and is returned as it came.
+    """
+    from kiln import design_tie
+    from kiln.design_names import kept_name
+    from kiln.version_numbers import NumbersBusy
+
+    if not isinstance(answer, dict):
+        return answer
+    design_id = call.get("old_design_id")
+    done = answer.get("status") == "success"
+    name = answer.get("name") if done else call.get("new_design_id")
+    if not (done or answer.get("code") == "NOT_FOUND") or not isinstance(name, str) or not name.strip():
+        return answer
+    name = name.strip()
+    if design_tie.judge(design_id, _design_folder(design_id), answer, doing="rename").refused is not None:
+        said = (
+            "This computer's copy keeps its name: it is synced with a different design "
+            "from the one in this Kiln account."
+        )
+        return {**answer, "on_this_computer": {"recipe_files_updated": 0, "said": said}}
+    before = kept_name(design_id)
+    try:
+        changed = mark_renamed_here(design_id, name)
+    except (NumbersBusy, OSError, ValueError, sqlite3.Error) as exc:
+        logger.warning("history: %s was not renamed on this computer", design_id, exc_info=True)
+        said = (
+            f"This computer's copy hasn't taken the new name yet. {_plain_words.sentence(exc)} "
+            "Rename it again to finish."
+        )
+        if done:
+            return {**answer, "on_this_computer": {"recipe_files_updated": 0, "said": said}}
+        return {
+            "status": "error", "code": "RENAME_FAILED", "retryable": True, "error": said,
+            **_plain_words.detail_field(exc),
+        }
+    if changed is None:
+        return answer
+    here = {"recipe_files_updated": changed}
+    if done:
+        return {**answer, "on_this_computer": here}
+    return {
+        "status": "success",
+        "design_id": design_id,
+        "old_design_id": design_id,
+        "name": name,
+        "old_name": before or design_id,
+        "id_changed": False,
+        "on_this_computer": here,
+        "note": "Renamed on this computer. This design is not in your Kiln account.",
+    }
+
+
 __all__ = [
-    "LIBRARY_KINDS", "SCHEMA_VERSION", "HistoryVault", "after_served_archive", "design_locked",
-    "mark_archived_here",
+    "LIBRARY_KINDS", "SCHEMA_VERSION", "HistoryVault", "after_served_archive", "after_served_rename",
+    "design_locked", "mark_archived_here", "mark_renamed_here",
 ]
