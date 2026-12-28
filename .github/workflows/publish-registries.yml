@@ -113,7 +113,7 @@ jobs:
       - name: Prepare minimal publish folder
         run: |
           mkdir -p /tmp/kiln-clawhub
-          cp SKILL.md server.json LICENSE /tmp/kiln-clawhub/
+          cp SKILL.md LICENSE /tmp/kiln-clawhub/
 
       - name: Publish to ClawHub
         env:
