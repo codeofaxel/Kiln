@@ -1819,9 +1819,8 @@ def one_object_copy(
     object of parts, each keeping its place, filament and painting.
     *as_kiln_plate* writes a single-object plate with the source's pictures
     and layer stops and none of another slicer's settings.  *marks* keeps a
-    part that cuts or places supports.  *one_filament* states every part on
-    the first filament, with no painting.  ``False``, nothing written, with
-    fewer than two objects or parts it cannot read; slice the original."""
+    part that cuts or places supports; *one_filament* puts every part on the
+    first filament, unpainted.  ``False``, nothing written, when it cannot."""
     try:
         return _write_one_object_copy(
             input_path, out_path, as_kiln_plate=as_kiln_plate, marks=marks, one_filament=one_filament,
