@@ -48,7 +48,7 @@ class PrinterFilePort(threading.Thread):
         final_result: int = 0,
     ) -> None:
         super().__init__(daemon=True)
-        self._context = context
+        self._tls = context
         self._code = access_code
         self._piece_kib = piece_kib
         self._start_result = start_result
@@ -79,7 +79,7 @@ class PrinterFilePort(threading.Thread):
             self.connections += 1
             raw.settimeout(SERVER_TIMEOUT_S)
             try:
-                with self._context.wrap_socket(raw, server_side=True) as conn:
+                with self._tls.wrap_socket(raw, server_side=True) as conn:
                     self._serve(conn)
             except (OSError, ssl.SSLError, ValueError) as exc:
                 self.failures.append(f"{type(exc).__name__}: {exc}")
