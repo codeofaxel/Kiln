@@ -1916,12 +1916,42 @@ _REFUSALS_WHILE_CONNECTED = frozenset({REFUSAL_TOOLS_UNAVAILABLE})
 REFUSAL_CERTIFICATE = "server_certificate"
 
 
+def _web_connection_trouble(exc: Exception, host: str) -> str:
+    """Why an unsigned knock at *host* failed and what to do, or ``""`` when
+    the failure is the server's own "not signed in"."""
+    from websockets import exceptions as ws
+
+    let_through = f"add {host} to the addresses this computer reaches without the proxy, or ask whoever runs the network."
+    if isinstance(exc, ws.InvalidStatus):
+        status = exc.response.status_code
+        if status in (401, 403):
+            return ""
+        if status == 429 or status >= 500:
+            return (
+                "Kiln's servers answered but aren't taking connections right now. The bridge keeps trying; "
+                "wait a few minutes, then run this again."
+            )
+        return (
+            "Something other than Kiln's servers answered, such as a network's sign-in page. "
+            "Open a web page to see if this network wants you to sign in, then run this again."
+        )
+    # Named by text: older websockets releases have neither proxy error.
+    proxy_errors = tuple(getattr(ws, name) for name in ("ProxyError", "InvalidProxy") if hasattr(ws, name))
+    if isinstance(exc, ImportError) and "socks" in str(exc).lower():
+        return f"This computer goes through a SOCKS proxy, which the bridge can't use: {let_through}"
+    if isinstance(exc, proxy_errors):
+        return f"The proxy this computer goes through didn't let the bridge connect: {let_through}"
+    return "Kiln's servers didn't answer. Check that this computer is online, then run this again."
+
+
 def web_connection_check(timeout: float = 8.0) -> dict[str, Any] | None:
     """``kiln doctor``'s line on the bridge's own way to Kiln's servers, or
     ``None`` on a computer that is not signed in, where no bridge runs.
 
-    Opens the same connection the bridge opens, with no sign-in on it, so the
-    server turns it away.  Any answer from the server proves the way is open.
+    Opens the same connection the bridge opens, with no sign-in on it.  Kiln's
+    servers turn that away as not signed in, and only that answer (or an open
+    connection) proves the way is clear: a proxy's refusal, or a server that is
+    not taking connections, is a warning with its own reason.
     """
     from kiln.auth_session import _read_tokens
 
@@ -1944,13 +1974,13 @@ def web_connection_check(timeout: float = 8.0) -> dict[str, Any] | None:
         certificate = certificate_refusal(exc)
         if certificate:
             return {**line, "ok": False, "detail": " ".join(certificate_words(url, certificate))}
-        if getattr(exc, "response", None) is None:
+        trouble = _web_connection_trouble(exc, urllib.parse.urlsplit(url).hostname or "Kiln's servers")
+        if trouble:
             logger.debug("web connection check: %s", exc)
             return {
                 **line,
                 "warn": True,
-                "detail": "Kiln's servers didn't answer just now, so prints from the web or an app can't reach "
-                "this computer. Check that it is online, then run this again.",
+                "detail": f"Prints from the web or an app can't reach this computer just now. {trouble}",
             }
     return {**line, "detail": "Kiln's servers answer on the connection the bridge uses"}
 

@@ -9,7 +9,8 @@ checking, sends nothing over it, and prints what each said:
   computer, printed for comparison;
 * both again with the stricter rules Python 3.13 and later turn on.
 
-A computer that cannot reach the servers at all prints SKIPPED and passes.
+A try that cannot reach the servers prints SKIPPED and ends the run, which
+passes unless the bridge's way was refused before it.
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ def main() -> int:
             why = _refusal(host, port, context)
         except OSError as exc:
             print(f"SKIPPED  {name}: no secure connection to {host} could be made from here ({exc})")
-            continue
+            break
         print(f"{'REFUSED ' if why else 'ACCEPTED'} {name}{f': {why}' if why else ''}")
         failed = failed or bool(why and context is bridge)
     if failed:

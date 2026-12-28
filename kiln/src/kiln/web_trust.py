@@ -1,9 +1,10 @@
 """Which certificates Kiln trusts when it connects to a server on the internet.
 
-Every secure connection Kiln opens itself to its own servers, or to a public
-site, checks the certificate against two lists together: the one this computer
-keeps, and the one the ``certifi`` package carries, which is the list Kiln's
-``requests`` calls use.  On Windows, Python sees only the certificates the
+The bridge's connections, Kiln's ``urllib`` calls to its own servers and to
+public sites, and the pictures it fetches check the certificate against two
+lists together: the one this computer keeps, and the one the ``certifi``
+package carries.  Kiln's ``requests`` and ``httpx`` calls do not come through
+here and use the ``certifi`` list alone.  On Windows, Python sees only the certificates the
 computer already holds: a missing one is not fetched, and an expired copy can
 stand where a current one is needed.  With both lists a current copy is found,
 and a certificate a workplace added to the computer still counts.
@@ -30,15 +31,29 @@ _opener_lock = threading.Lock()
 _opener_installed = False
 
 
-def web_context() -> ssl.SSLContext:
-    """A checking TLS context that trusts this computer's list and the bundled one."""
-    context = ssl.create_default_context()
-    try:
-        import certifi
+def _bundled_list() -> str:
+    """The file the ``certifi`` package keeps its certificates in."""
+    import certifi
 
-        context.load_verify_locations(cafile=certifi.where())
-    except (ImportError, OSError) as exc:  # ssl.SSLError is an OSError
-        _logger.warning("The bundled certificate list could not be read; using this computer's own: %s", exc)
+    return certifi.where()
+
+
+def web_context() -> ssl.SSLContext:
+    """A checking TLS context that trusts this computer's list and the bundled one.
+
+    A list that cannot be read is left out, with a warning, and the other one
+    is used alone.  With neither, this raises: a context never skips the check.
+    """
+    try:
+        context = ssl.create_default_context()
+    except OSError as exc:  # ssl.SSLError is an OSError
+        _logger.warning("This computer's certificate list could not be read; using the bundled one: %s", exc)
+        context = ssl.create_default_context(cafile=_bundled_list())
+    else:
+        try:
+            context.load_verify_locations(cafile=_bundled_list())
+        except (ImportError, OSError) as exc:
+            _logger.warning("The bundled certificate list could not be read; using this computer's own: %s", exc)
     context.set_alpn_protocols(["http/1.1"])
     return context
 

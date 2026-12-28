@@ -112,9 +112,10 @@ def site(authority):
 
     class _Hello(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        refusal = 403
 
         def do_GET(self):  # noqa: N802
-            self.send_response(403 if self.headers.get("Upgrade") else 200)
+            self.send_response(self.refusal if self.headers.get("Upgrade") else 200)
             self.send_header("Content-Length", "5")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -127,7 +128,8 @@ def site(authority):
         def handle_error(self, *_a):
             pass
 
-    def start(*, stale=False, host="localhost"):
+    def start(*, stale=False, host="localhost", refusal=403):
+        _Hello.refusal = refusal
         server = _Quiet(("127.0.0.1", 0), _Hello)
         server.socket = authority.server_context(stale=stale).wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
@@ -176,6 +178,31 @@ def test_an_unreadable_bundle_leaves_the_computers_own_list(lists, site, authori
     assert _get(site()) == b"hello"
 
 
+def _damage_the_computers_list(monkeypatch):
+    """Reading the computer's own list fails, as one malformed certificate in it makes it."""
+    def unreadable(self, *_a, **_k):
+        raise ssl.SSLError("[ASN1] nested asn1 error")
+
+    monkeypatch.setattr(ssl.SSLContext, "load_default_certs", unreadable)
+
+
+def test_an_unreadable_computer_list_leaves_the_bundle(lists, site, authority, monkeypatch):
+    lists(bundle=[authority.new_root])
+    _damage_the_computers_list(monkeypatch)
+    assert _get(site()) == b"hello"
+
+
+def test_an_unreadable_computer_list_never_turns_the_check_off(lists, site, authority, monkeypatch):
+    lists()
+    _damage_the_computers_list(monkeypatch)
+    context = web_trust.web_context()
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+    assert _why_not(site())
+    monkeypatch.setattr(certifi, "where", lambda: "/no/such/file.pem")
+    with pytest.raises(OSError):
+        web_trust.web_context()
+
+
 def test_a_certificate_nobody_vouches_for_is_refused(lists, site):
     lists()
     assert _why_not(site())
@@ -211,7 +238,7 @@ def bridge_home(tmp_path, monkeypatch):
     monkeypatch.setattr(bc, "_STATE_FILE", str(tmp_path / "bridge.state"))
     monkeypatch.setattr(bc.BridgeClient, "_start_warm_up", lambda self: None)
     monkeypatch.setenv("KILN_AUTH_HOME", str(tmp_path))
-    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     return tmp_path
 
@@ -276,6 +303,12 @@ def test_a_bridge_that_cannot_trust_the_server_says_so_in_words(lists, authority
     assert "signed out" not in said and "SSL" not in said
 
 
+def _websockets_version() -> tuple[int, ...]:
+    from importlib.metadata import version
+
+    return tuple(int(part) for part in version("websockets").split(".")[:2])
+
+
 @pytest.fixture
 def signed_in(bridge_home):
     from kiln.auth_session import _tokens_path
@@ -310,6 +343,76 @@ def test_the_checkup_warns_when_nothing_answers(lists, signed_in, monkeypatch):
     monkeypatch.setenv("KILN_RELAY_URL", "wss://127.0.0.1:9/never")
     line = bc.web_connection_check()
     assert line["ok"] and line["warn"] and "didn't answer" in line["detail"]
+
+
+@pytest.mark.parametrize(("status", "says"), [
+    (502, "aren't taking connections"), (503, "aren't taking connections"), (429, "aren't taking connections"),
+    (200, "sign-in page"), (404, "sign-in page"),
+])
+def test_the_checkup_warns_when_the_answer_is_not_the_servers_own_no(
+    lists, site, authority, signed_in, monkeypatch, status, says,
+):
+    lists(bundle=[authority.new_root])
+    monkeypatch.setenv("KILN_RELAY_URL", site(refusal=status).replace("https", "wss"))
+    line = bc.web_connection_check()
+    assert line.get("warn") and says in line["detail"], line
+
+
+@pytest.fixture
+def proxy():
+    """A proxy on this machine that answers every connection with one status."""
+    running = []
+
+    def start(status):
+        class _No(BaseHTTPRequestHandler):
+            def do_CONNECT(self):  # noqa: N802
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_a):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), _No)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        running.append(server)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    yield start
+    for server in running:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("status", [403, 407])
+def test_the_checkup_warns_when_a_proxy_refuses(lists, proxy, signed_in, monkeypatch, status):
+    if _websockets_version() < (15,):
+        pytest.skip("this websockets release does not use the computer's proxy")
+    lists()
+    monkeypatch.setenv("HTTPS_PROXY", proxy(status))
+    monkeypatch.setenv("NO_PROXY", "")
+    monkeypatch.setenv("KILN_RELAY_URL", "wss://relay.invalid/api/bridge/connect")
+    line = bc.web_connection_check()
+    assert line.get("warn") and "proxy" in line["detail"] and "relay.invalid" in line["detail"], line
+
+
+def test_the_checkup_names_a_socks_proxy_and_its_step_works(lists, site, authority, signed_in, monkeypatch):
+    if _websockets_version() < (15,):
+        pytest.skip("this websockets release does not use the computer's proxy")
+    try:
+        import python_socks  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        pytest.skip("a SOCKS proxy works here")
+    lists(bundle=[authority.new_root])
+    monkeypatch.setenv("KILN_RELAY_URL", site().replace("https", "wss"))
+    monkeypatch.setenv("HTTPS_PROXY", "socks5h://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "")
+    line = bc.web_connection_check()
+    assert line.get("warn") and "SOCKS proxy" in line["detail"] and "online" not in line["detail"], line
+    monkeypatch.setenv("NO_PROXY", "localhost")  # what the sentence says to do
+    assert not bc.web_connection_check().get("warn")
 
 
 # ---------------------------------------------------------------------------
