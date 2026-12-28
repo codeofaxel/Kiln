@@ -171,6 +171,55 @@ def test_asking_which_version_a_file_is_keeps_no_record_of_the_file(tmp_path, mo
     assert kept == []
 
 
+def test_choosing_a_printer_gives_no_saved_version_its_id(tmp_path, monkeypatch) -> None:
+    """A saved version whose file names no id gets one when its design's
+    saved versions are recorded in the design's history.  The lookup a door
+    that only reads asks records nothing, and names no version until one
+    has its id; the lookup a door that slices or prints asks still gives it."""
+    import hashlib
+    import json
+
+    import kiln.design_versions as design_versions
+    import kiln.history_vault as history_vault
+    from kiln import held_versions
+    from kiln.auto_record_hook import version_of_print_file, version_on_record_of_print_file
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("KILN_HOSTED_MULTITENANT", raising=False)
+    monkeypatch.setattr(history_vault, "_kiln_home", lambda: tmp_path / ".kiln")
+    monkeypatch.setattr(design_versions, "_DEFAULT_DB_PATH", str(tmp_path / ".kiln" / "design_versions.db"))
+    folder = tmp_path / ".kiln" / "designs" / "mug"
+    folder.mkdir(parents=True)
+    model = tmp_path / "mug.stl"
+    model.write_bytes(b"solid mug\nendsolid mug\n")
+    kept = folder / f"mesh.{hashlib.sha256(model.read_bytes()).hexdigest()[:16]}.stl"
+    kept.write_bytes(model.read_bytes())
+    recipe = {"name": "Mug", "version": 1, "design_id": "mug", "stl_path": str(kept),
+              "created": "2026-12-01T10:00:00+00:00"}
+    for name in (".kiln_recipe.v1.json", ".kiln_recipe.json"):
+        (folder / name).write_text(json.dumps(recipe), encoding="utf-8")
+
+    def in_history() -> set[str]:
+        vault = history_vault.HistoryVault()
+        try:
+            return vault.version_ids("mug")
+        finally:
+            vault.close()
+
+    recorded: list[str] = []
+    record = held_versions._settle
+    monkeypatch.setattr(held_versions, "_settle", lambda design_id: recorded.append(design_id) or record(design_id))
+
+    assert version_on_record_of_print_file(str(model)) is None
+    assert recorded == [] and in_history() == set()
+    given = version_of_print_file(str(model))
+    assert given and recorded == ["mug"]
+    assert in_history() == {given}
+    assert version_on_record_of_print_file(str(model)) == given
+    assert recorded == ["mug"]
+
+
 def test_asking_which_way_up_a_part_stands_without_turning_it_writes_nothing(tmp_path, monkeypatch) -> None:
     """``show_on_stage`` asks with ``may_turn`` off: whatever the answer, no
     note is written, no copy is made and the file is not rewritten."""

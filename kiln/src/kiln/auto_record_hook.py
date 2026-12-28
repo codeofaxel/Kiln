@@ -916,7 +916,9 @@ def open_pending_outcome(
         return None
 
 
-def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: bool = False) -> dict[str, Any]:
+def _saved_version_of(
+    file_name: str | None, part: dict[str, Any], *, by_name: bool = False, settle: bool = True,
+) -> dict[str, Any]:
     """The saved version *file_name* is a print of, by this computer's own
     records; ``{}`` when they cannot say so for certain.
 
@@ -929,6 +931,10 @@ def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: b
     :mod:`kiln.held_versions`' one answer, never a file name.  This is what
     lets a reprint, a retry or a print started any other way land on the
     version it really printed.
+
+    A version that has no id yet is given one, by recording its design's
+    saved versions in the design's history.  *settle* false records nothing:
+    such a version is then named by its design alone.
     """
     from kiln import held_versions
 
@@ -939,7 +945,7 @@ def _saved_version_of(file_name: str | None, part: dict[str, Any], *, by_name: b
         shas = [part["file_sha256"]]
     paths = _models_in_ledger(file_name)
     for sha in shas:
-        found = held_versions.traced([sha], paths=paths, settle=True)
+        found = held_versions.traced([sha], paths=paths, settle=settle)
         if found:
             return found
     return {}
@@ -968,7 +974,9 @@ def _models_in_ledger(file_name: str | None) -> list[str]:
     return kept
 
 
-def saved_version_of_print_file(file_path: str | None, *, by_name: bool = False) -> dict[str, Any]:
+def saved_version_of_print_file(
+    file_path: str | None, *, by_name: bool = False, settle: bool = True,
+) -> dict[str, Any]:
     """The kept design, and version when it is certain, that *file_path* is a
     print of: ``{"design_id", "version_id"}``, or ``{}``.
 
@@ -976,7 +984,8 @@ def saved_version_of_print_file(file_path: str | None, *, by_name: bool = False)
     (:func:`print_identity_at_start`), asked before or after the print.
     *by_name* is for a question asked of a name on the printer before its
     bytes are known, whose answer is never written down as what a print was.
-    Never raises.
+    *settle* false is for a door that only reads
+    (:func:`version_on_record_of_print_file`).  Never raises.
     """
     if not isinstance(file_path, str) or not file_path.strip():
         return {}
@@ -988,7 +997,7 @@ def saved_version_of_print_file(file_path: str | None, *, by_name: bool = False)
         part = print_lineage.resolve(
             name, local_paths=[file_path] if sha else [], keep_foreign=False, printed_sha256=sha,
         )
-        return _saved_version_of(name, part, by_name=by_name)
+        return _saved_version_of(name, part, by_name=by_name, settle=settle)
     except Exception:  # noqa: BLE001 -- identity never blocks a print
         _logger.debug("version of %r not resolved", file_path, exc_info=True)
         return {}
@@ -1000,6 +1009,16 @@ def version_of_print_file(file_path: str | None, *, by_name: bool = False) -> st
     two versions of one model names no version.  *by_name* as in
     :func:`saved_version_of_print_file`.  Never raises."""
     version_id = saved_version_of_print_file(file_path, by_name=by_name).get("version_id")
+    return version_id if isinstance(version_id, str) and version_id else None
+
+
+def version_on_record_of_print_file(file_path: str | None, *, by_name: bool = False) -> str | None:
+    """:func:`version_of_print_file` for a door that only reads: the kept
+    version *file_path* is a print of when that version already has its id,
+    else ``None``.  Nothing is recorded: a version that has no id yet is
+    given none here, and gets one from the first door that slices or prints
+    it.  Never raises."""
+    version_id = saved_version_of_print_file(file_path, by_name=by_name, settle=False).get("version_id")
     return version_id if isinstance(version_id, str) and version_id else None
 
 

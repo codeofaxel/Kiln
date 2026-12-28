@@ -582,10 +582,12 @@ class _FleetToolsPlugin:
                         pending[job.printer_name] = pending.get(job.printer_name, 0) + 1
 
                 # The version being printed: the caller's word, else the
-                # same resolution the print's own row gets at its start.
-                from kiln.auto_record_hook import version_of_print_file
+                # version this computer's records already name for the file.
+                # Choosing a printer records nothing, so a version that has
+                # no id yet is routed without one.
+                from kiln.auto_record_hook import version_on_record_of_print_file
 
-                version = (version_id or "").strip() or version_of_print_file(file_path)
+                version = (version_id or "").strip() or version_on_record_of_print_file(file_path)
                 # The filament routed for is the one named.  When this
                 # version's record names another, the reply says so
                 # (kiln.recorded_version).

@@ -928,6 +928,12 @@ DECIDED: dict[str, str] = {
         "so the branch that would keep a record of an unknown file is never "
         "taken (pinned in test_read_only_tools_change_nothing.py)."
     ),
+    "kiln.auto_record_hook.version_on_record_of_print_file: SQL write INSERT": (
+        "asks which saved version a file is a print of with settle off, so the "
+        "branch that would record a design's saved versions in its history, "
+        "which gives a version its id, is never taken (pinned in "
+        "test_read_only_tools_change_nothing.py)."
+    ),
     "kiln.fulfillment_service.file_to_price: store write _write": (
         "a model that arrived lying down is priced standing: the turned copy "
         "is kept in Kiln's own temporary folder, and Kiln's note of where the "
@@ -966,14 +972,6 @@ KNOWN_GAPS: dict[str, Gap] = {
         tools=frozenset({"estimate_print_time", "slice_and_estimate", "preflight_check"}),
         by="2026-12-28",
         why="a read-only tool records which file a copy came from; to be moved off the read path",
-    ),
-    "kiln.held_versions._settle: SQL write INSERT": Gap(
-        tools=frozenset({"route_print_job"}),
-        by="2026-12-28",
-        why=(
-            "a read-only tool records a saved version in its design's history, which gives the "
-            "version its id; to be moved off the read path"
-        ),
     ),
 }
 

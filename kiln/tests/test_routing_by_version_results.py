@@ -383,7 +383,7 @@ class TestRoutePrintJobPassesTheVersion:
             seen.append(file_path)
             return V2
 
-        monkeypatch.setattr(hook, "version_of_print_file", resolve)
+        monkeypatch.setattr(hook, "version_on_record_of_print_file", resolve)
         door(path, material="PLA")
         assert seen == [path]
         body = sent[0]
