@@ -928,6 +928,13 @@ DECIDED: dict[str, str] = {
         "so the branch that would keep a record of an unknown file is never "
         "taken (pinned in test_read_only_tools_change_nothing.py)."
     ),
+    "kiln.made_from.note: store write _write": (
+        "a tool call reaches this through the server's own step, which says "
+        "whether the tool is marked read-only; for one that is, a copy Kiln "
+        "makes of a part is known to that call alone, and the line that keeps "
+        "which file the copy came from is not written (pinned in "
+        "test_read_only_tools_change_nothing.py)."
+    ),
     "kiln.auto_record_hook.version_on_record_of_print_file: SQL write INSERT": (
         "asks which saved version a file is a print of with settle off, so the "
         "branch that would record a design's saved versions in its history, "
@@ -967,13 +974,7 @@ class Gap:
 
 #: Known gaps, keyed like :data:`DECIDED`.  Not a decision that the write is
 #: fine: each is said on every run and fails once its day has passed.
-KNOWN_GAPS: dict[str, Gap] = {
-    "kiln.print_signoff.note_copy: store write _write": Gap(
-        tools=frozenset({"estimate_print_time", "slice_and_estimate", "preflight_check"}),
-        by="2026-12-28",
-        why="a read-only tool records which file a copy came from; to be moved off the read path",
-    ),
-}
+KNOWN_GAPS: dict[str, Gap] = {}
 
 
 def gap_of(hit: Reach, gaps: dict[str, Gap] | None = None) -> str | None:

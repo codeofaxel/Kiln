@@ -447,7 +447,10 @@ def note_copy(part_path: str, copy_path: str, *, how: str, held: int = 1) -> Non
 
     Called by the code that writes the copy, right after it is written.
     The content of both files is recorded, so the copy is read as the part
-    only while neither has changed since.  Never raises.
+    only while neither has changed since.  The call that made the copy knows
+    it until the call ends; a record of it is kept past the call too, except
+    inside the call of a tool marked read-only (:func:`kiln.made_from.note`).
+    Never raises.
     """
     try:
         if how not in _COPY_KINDS or not part_path or not copy_path:
@@ -458,7 +461,8 @@ def note_copy(part_path: str, copy_path: str, *, how: str, held: int = 1) -> Non
         entry = (copy, part, _file_hash(part), _file_hash(copy), how, int(held))
         kept = tuple(e for e in _copies.get() if e[0] != copy)
         _copies.set((*kept, entry)[-64:])
-        # Kept past this call too, so a copy sliced later is still traced.
+        # Kept past this call too, so a copy sliced later is still traced;
+        # a read-only tool's call keeps none.
         from kiln import made_from
 
         made_from.note(part, copy, how=how, same=how in _SAME_PART)

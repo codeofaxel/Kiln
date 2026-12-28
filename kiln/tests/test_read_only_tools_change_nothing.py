@@ -106,12 +106,14 @@ def test_every_known_gap_is_still_real_and_not_past_its_day() -> None:
 
 
 def test_a_known_gap_covers_only_the_tools_it_names() -> None:
-    (key, gap) = next(iter(scan.KNOWN_GAPS.items()))
-    writer, _, what = key.partition(": ")
-    named = scan.Reach(next(iter(gap.tools)), what, "tool -> helper", (writer,))
+    writer, what = "kiln.fake.keeps_a_note", "store write _write_store"
+    key = f"{writer}: {what}"
+    gaps = {key: scan.Gap(tools=frozenset({"a_named_tool"}), by="2000-01-01", why="a write to be moved")}
+    named = scan.Reach("a_named_tool", what, "tool -> helper", (writer,))
     another = scan.Reach("some_other_tool", what, "tool -> helper", (writer,))
-    assert scan.gap_of(named) == key
-    assert scan.gap_of(another) is None and _decided_by(another) is None
+    assert scan.gap_of(named, gaps) == key
+    assert scan.gap_of(another, gaps) is None and _decided_by(another) is None
+    assert scan.gap_of(named) is None, "a gap is one the list names, and no other"
 
 
 def test_the_daily_report_is_cleared_and_nothing_else_in_its_module_is() -> None:
@@ -169,6 +171,79 @@ def test_asking_which_version_a_file_is_keeps_no_record_of_the_file(tmp_path, mo
     kept.clear()
     assert saved_version_of_print_file(str(sliced)) == {}
     assert kept == []
+
+
+def test_a_copy_made_inside_a_read_only_tools_call_is_known_to_that_call_alone(tmp_path, monkeypatch) -> None:
+    """A read-only tool that makes a copy of a part on its way to an answer
+    keeps no line of which file the copy came from.  Inside the call the copy
+    still reads as the part it was made from; a tool that is not read-only
+    keeps the line, as content hashes.  Each call goes through the step every
+    tool call passes, with the tool's own label."""
+    import asyncio
+    import os
+    from types import SimpleNamespace
+
+    from kiln import made_from, print_lineage, print_signoff
+    from kiln.held_versions import file_sha256
+    from kiln.tool_annotations import creates, read_only
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.delenv("KILN_HOSTED_MULTITENANT", raising=False)
+    part = tmp_path / "part.stl"
+    part.write_text("solid part\nendsolid part\n")
+    read_as: dict[str, str] = {}
+
+    async def here(name: str, _given: dict, **_kw) -> dict:
+        copy = tmp_path / f"{name}.stl"
+        copy.write_text(f"solid {name}\nendsolid {name}\n")
+        print_signoff.note_copy(str(part), str(copy), how=print_signoff.COPY_MOVED)
+        read_as[name] = print_signoff.approved_part(str(copy))
+        return {"ok": True}
+
+    tools = {
+        "looks": SimpleNamespace(annotations=read_only("Looks")),
+        "makes": SimpleNamespace(annotations=creates("Makes")),
+    }
+    for name in tools:
+        asyncio.run(server._served_or_here(SimpleNamespace(_tools=tools), here, name, {}, None, False))
+    print_lineage.flush()
+    assert read_as == {"looks": os.path.realpath(part), "makes": os.path.realpath(part)}
+    assert made_from.parents(file_sha256(tmp_path / "looks.stl")) is None
+    assert made_from.parents(file_sha256(tmp_path / "makes.stl")) == {
+        "from": [file_sha256(part)], "same": True, "tool": print_signoff.COPY_MOVED,
+    }
+
+
+def test_the_server_says_which_call_is_of_a_read_only_tool() -> None:
+    """The step every tool call passes tells a read-only tool's call from one
+    that changes things, by the tool's own label, for the whole call."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from kiln import made_from
+    from kiln.tool_annotations import creates, destructive, read_only
+
+    tools = {
+        "looks": SimpleNamespace(annotations=read_only("Looks")),
+        "makes": SimpleNamespace(annotations=creates("Makes")),
+        "spends": SimpleNamespace(annotations=destructive("Spends")),
+        "says_nothing": SimpleNamespace(annotations=None),
+    }
+    seen: dict[str, bool] = {}
+
+    async def here(name: str, _given: dict, **_kw) -> dict:
+        seen[name] = made_from._only_reads.get()
+        return {"ok": True}
+
+    for name in (*tools, "not_registered"):
+        asyncio.run(server._served_or_here(SimpleNamespace(_tools=tools), here, name, {}, None, False))
+    assert seen == {"looks": True, "makes": False, "spends": False, "says_nothing": False, "not_registered": False}
+    assert made_from._only_reads.get() is False
+    server._ensure_internal_tool_plugins_registered()
+    registered = server.mcp._tool_manager._tools
+    assert all(server._marked_read_only(registered[name]) for name in ("estimate_print_time", "slice_and_estimate", "preflight_check"))
+    assert not server._marked_read_only(registered["slice_model"])
 
 
 def test_choosing_a_printer_gives_no_saved_version_its_id(tmp_path, monkeypatch) -> None:

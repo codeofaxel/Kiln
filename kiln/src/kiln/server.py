@@ -1592,7 +1592,7 @@ async def _served_or_here(
     entry = await asyncio.to_thread(served_public.plan, name, arguments)
     tool = (getattr(tool_mgr, "_tools", None) or {}).get(name)
     try:
-        with made_from.handed_to_this_call(handed):
+        with made_from.handed_to_this_call(handed, only_reads=_marked_read_only(tool)):
             if entry is None or tool is None or not _arguments_validate(tool, arguments):
                 answer = await call_here(name, arguments, context=context, convert_result=False)
             else:
@@ -1626,6 +1626,18 @@ async def _served_or_here(
         from kiln.mcp_compat import ToolError
 
         raise ToolError(f"Error executing tool {name}") from exc
+
+
+def _marked_read_only(tool: Any) -> bool:
+    """Whether *tool* is marked read-only, the kind a host may run without
+    asking.  A tool that states no kind, or whose kind cannot be read, is not."""
+    annotations = getattr(tool, "annotations", None)
+    if annotations is None:
+        return False
+    try:
+        return annotations.model_dump(by_alias=True).get("readOnlyHint") is True
+    except Exception:  # noqa: BLE001 -- a kind that cannot be read is not read-only
+        return False
 
 
 def _arguments_validate(tool: Any, arguments: dict[str, Any]) -> bool:

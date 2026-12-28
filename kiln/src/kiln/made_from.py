@@ -10,7 +10,8 @@ was handed, and which files it wrote.
   every tool call passes (``kiln.server._served_or_here``), and
   :func:`command` around a terminal command.
 * :func:`note` records one step for code that writes a copy itself
-  (:func:`kiln.print_signoff.note_copy`).
+  (:func:`kiln.print_signoff.note_copy`), and nothing inside the call of a
+  tool marked read-only.
 * :func:`note_built_here` records a file a tool built on its way to a slice
   and never answered with (:func:`kiln.print_lineage.record_slice`).
 * :func:`handed_for` answers for a print file the call under way wrote and is
@@ -71,6 +72,8 @@ class _Handed:
 
 
 _handed: ContextVar[_Handed | None] = ContextVar("kiln_files_handed", default=None)
+#: Whether the call under way is of a tool marked read-only.
+_only_reads: ContextVar[bool] = ContextVar("kiln_call_only_reads", default=False)
 
 
 def _files_in(value: Any) -> Iterator[str]:
@@ -157,12 +160,14 @@ def handed_for(path: str, sha: str | None) -> list[str]:
 
 
 @contextlib.contextmanager
-def handed_to_this_call(handed: _Handed | None) -> Iterator[None]:
-    """Let code inside the call see what it was handed (:func:`note_built_here`)."""
-    token = _handed.set(handed)
+def handed_to_this_call(handed: _Handed | None, *, only_reads: bool = False) -> Iterator[None]:
+    """Let code inside the call see what it was handed (:func:`note_built_here`),
+    and whether the tool called is marked read-only (:func:`note`)."""
+    token, reads = _handed.set(handed), _only_reads.set(bool(only_reads))
     try:
         yield
     finally:
+        _only_reads.reset(reads)
         _handed.reset(token)
 
 
@@ -190,9 +195,11 @@ def note_built_here(path: str, sha: str | None) -> None:
 
 def note(part_path: str, copy_path: str, *, how: str, same: bool) -> None:
     """Record that Kiln just made *copy_path* from *part_path*, by code that
-    knows whether it is the same part.  Never raises."""
+    knows whether it is the same part.  Nothing is recorded inside the call
+    of a tool marked read-only: its copies are known to that call alone
+    (:func:`kiln.print_signoff.note_copy`).  Never raises."""
     try:
-        if print_lineage._hosted():
+        if print_lineage._hosted() or _only_reads.get():
             return
         part, copy = file_sha256(part_path), file_sha256(copy_path)
         if part != copy:
