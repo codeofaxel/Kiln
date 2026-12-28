@@ -3183,10 +3183,8 @@ def _maybe_auto_assembly_manual(metadata: dict) -> dict | None:
 def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], bool | None]:
     """A reading, made at most once and only when called, of whether
     *adapter* (else the printer *printer_name* names) feeds one filament:
-    true when the printer answered that it has no filament changer and no
-    count on record says it prints several, false when a changer was seen or
-    such a count is held, ``None`` when no printer was read or the printer
-    cannot say.  Never raises."""
+    true or false when it can tell, ``None`` when no printer was read or
+    the printer cannot say.  Never raises."""
     read: list[bool | None] = []
 
     def one_feed() -> bool | None:
@@ -3206,8 +3204,7 @@ def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], boo
                 elif status.kind == KIND_NONE and not status.source.endswith("no_multi_material_path"):
                     from kiln.printer_feeds import printer_feeds
 
-                    # The count the start gate goes by, the owner's own number first,
-                    # outranks a changer Kiln cannot see.
+                    # The filament count the start gate goes by.
                     feeds = printer_feeds(model, getattr(printer, "_kiln_registered_name", None))
                     answer = (feeds.count or 1) < 2
             except Exception:  # noqa: BLE001 -- a slice never fails on a status query
