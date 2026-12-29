@@ -531,14 +531,17 @@ def attach(result: Any, *, fetcher: Any = None) -> int:
 #: The window: a self-contained page.  It reads the reply's pictures from the
 #: tool result the host hands it, asks its verb for each one by token, and
 #: shows each under its credit with its link.  A picture that does not come
-#: keeps its link and its words.
+#: keeps its link and its words.  An answer with no pictures leaves the window
+#: empty, see-through and of no height, so the chat shows no blank strip.
 PANEL_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pictures</title>
 <style>
-  body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#E6EDF3;background:#0D1117}
-  main{padding:10px 12px;display:grid;gap:14px}
+  body{margin:0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#E6EDF3;background:transparent}
+  body.has{background:#0D1117}
+  main{display:none}
+  body.has main{padding:10px 12px;display:grid;gap:14px}
   figure{margin:0}
   img{display:block;max-width:100%;max-height:520px;border-radius:6px;background:#161B22}
   figcaption{margin-top:6px;color:#C9D1D9}
@@ -593,6 +596,7 @@ PANEL_HTML = """<!doctype html>
     var list = sc.pictures_to_show || [];
     var box = document.getElementById("pictures");
     while (box.firstChild) box.removeChild(box.firstChild);
+    document.body.className = list.length ? "has" : "";
     list.forEach(function (p) {
       var fig = document.createElement("figure");
       var img = document.createElement("img");
@@ -620,7 +624,7 @@ PANEL_HTML = """<!doctype html>
         }).catch(function () { img.remove(); });
     });
     setTimeout(function () {
-      notify("ui/notifications/size-changed", { width: document.body.offsetWidth, height: document.body.offsetHeight });
+      notify("ui/notifications/size-changed", { width: document.body.offsetWidth, height: list.length ? document.body.offsetHeight : 0 });
     }, 50);
   }
 })();
