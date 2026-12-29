@@ -5,7 +5,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [1.6.4] - 2026-12-28
+## [1.6.4] - 2026-12-29
 
 ### Added
 - **Kiln gets your printer's camera ready by itself.** The first time a camera needs the free camera add-on, Kiln adds it and the picture comes on its own.

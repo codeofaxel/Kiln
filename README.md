@@ -98,7 +98,7 @@ Windows, WSL 2 and Linux step by step: [kiln3d.com/install](https://kiln3d.com/i
 - **Checks it first.** Overhangs, thin walls, bed fit, and a plastic your printer can't melt are caught before any filament is used.
 - **Prints by name.** Ask for a saved design, a file in Downloads, or a past print. Kiln never guesses between two.
 - **Follows a print to the end.** Your AI reports as it goes, and calls a print finished only when Kiln saw it finish.
-- **Helps when something breaks.** Error codes in plain words, and the maker's own repair guides in the chat. Many have the exact screw or part marked, and a screw count so none are left over.
+- **Helps when something breaks.** Error codes in plain words, and the maker's own repair guides in the chat, one step at a time, with pictures.
 - **Adds words, logos and photos** to a part, with a color for each word.
 - **Picks a stopped print back up** at the exact layer it reached. (Pro)
 - **Has it made for you.** No printer? Kiln gets a price from Craftcloud's network of print shops and follows the order to your door.
