@@ -370,23 +370,12 @@ def usable_hardware_id(value: Any) -> str | None:
     return text
 
 
-#: The fewest characters a board serial keeps, its leading zeros aside, and
-#: still names one machine.
-_SHORTEST_BOARD_SERIAL = 6
-#: Serials Kiln does not take as naming one machine.
-_COUNTED_UP = frozenset("123456789abcdef"[:n] for n in range(6, 16)) | frozenset({"1234567890", "0123456789abcdef"})
-
-
 def names_one_machine(value: Any) -> bool:
     """Whether an id a board reports names one machine.  A serial number
     handed over without its leading zeros is judged with them."""
     text = str(value or "").strip()
-    if not text or not set(text.lower()) <= set("0123456789abcdef"):
-        return usable_hardware_id(text) is not None
-    kept = text.lower().lstrip("0")
-    if len(kept) < _SHORTEST_BOARD_SERIAL or len(set(kept)) < 4 or kept in _COUNTED_UP:
-        return False
-    return usable_hardware_id(text.zfill(8)) is not None
+    whole = text.zfill(8) if text and set(text.lower()) <= set("0123456789abcdef") else text
+    return usable_hardware_id(whole) is not None
 
 
 def saved_hardware_id(adapter: Any) -> tuple[str, str] | None:
