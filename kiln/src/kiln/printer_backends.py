@@ -79,6 +79,9 @@ class PrinterBackend:
     #: What to switch on in the printer before Kiln can connect, in a
     #: person's words, in order.
     first: tuple[str, ...] = ()
+    #: True when a printer that answered discovery has shown that what
+    #: ``first`` names is already on, so nobody is told to switch it on.
+    first_skip_if_found: bool = False
     #: The rest of the advice for a turned-down credential, after "save it in
     #: Kiln again": how to get a new one, and what not to change.
     if_turned_down_again: str = ""
@@ -167,6 +170,7 @@ PRINTER_BACKENDS: tuple[PrinterBackend, ...] = (
             "install first, and the 2025 K1C and K1 Max cannot be rooted. "
             f"`{kiln_command('doctor-creality')}` checks a specific printer.",
         ),
+        first_skip_if_found=True,
     ),
     PrinterBackend(
         "prusalink",
@@ -352,6 +356,15 @@ def needs_sentence(slug: str, needs: Sequence[ConnectionNeed]) -> str:
     return f"To connect this {label} printer, Kiln also needs {joined}."
 
 
+def first_steps(slug: str, *, discovered: bool) -> list[str]:
+    """What a person switches on in a printer of type *slug* before Kiln can
+    connect, in order; nothing for one whose answer showed it is on."""
+    backend = backend_for(slug)
+    if backend is None or (discovered and backend.first_skip_if_found):
+        return []
+    return list(backend.first)
+
+
 def connection_guide(
     slug: str, *, found: Mapping[str, object] | None = None, discovered: bool = True
 ) -> dict[str, object]:
@@ -371,7 +384,7 @@ def connection_guide(
             }
             for need in needs_to_ask(slug, found=found, discovered=discovered)
         ],
-        "first": list(backend.first),
+        "first": first_steps(slug, discovered=discovered),
     }
 
 

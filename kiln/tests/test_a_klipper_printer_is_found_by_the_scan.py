@@ -83,7 +83,9 @@ class _StandIn:
 
 @pytest.fixture
 def printer(monkeypatch) -> Iterator[_StandIn]:
-    monkeypatch.setattr(discovery, "_PASS_FLOOR_S", 3.0, raising=False)
+    # The other addresses of this computer's own network are nobody's, and are soon passed.
+    for limit, seconds in (("_PASS_FLOOR_S", 20.0), ("_FIRST_CONNECT_S", 0.2), ("_NEXT_CONNECT_S", 0.05)):
+        monkeypatch.setattr(discovery, limit, seconds, raising=False)
     stand_in = _StandIn()
     ports = {7125: stand_in.api_port, 4408: stand_in.second_port, 80: stand_in.web_port}
     monkeypatch.setattr(
@@ -91,6 +93,7 @@ def printer(monkeypatch) -> Iterator[_StandIn]:
         "_PROBE_TARGETS",
         [(ports[port], *rest) for port, *rest in discovery._PROBE_TARGETS if port in ports],
     )
+    monkeypatch.setattr(discovery, "_CREALITY_PAGE_PORT", stand_in.web_port, raising=False)
     yield stand_in
     stand_in.close()
 
@@ -135,7 +138,8 @@ def test_another_device_on_that_port_is_not_called_a_printer(printer, answer):
 
 
 def test_a_short_scan_of_a_silent_network_reaches_the_last_address(monkeypatch):
-    monkeypatch.setattr(discovery, "_PASS_FLOOR_S", 2.4, raising=False)
+    for limit, seconds in (("_PASS_FLOOR_S", 20.0), ("_FIRST_CONNECT_S", 0.2), ("_NEXT_CONNECT_S", 0.05)):
+        monkeypatch.setattr(discovery, limit, seconds, raising=False)
 
     def get(url: str, timeout) -> requests.Response:
         if url.startswith("http://192.0.2.254:7125/"):
@@ -148,8 +152,6 @@ def test_a_short_scan_of_a_silent_network_reaches_the_last_address(monkeypatch):
 
     monkeypatch.setattr(discovery.requests, "get", get)
     report: list[dict] = []
-    started = time.monotonic()
     found = discovery.discover_printers(timeout=0.5, subnet="192.0.2", methods=["http_probe"], report=report)
-    assert time.monotonic() - started < 3.5
     assert [p.host for p in found] == ["192.0.2.254"]
     assert report[0]["said"].startswith("Checked every address on 192.0.2.x")

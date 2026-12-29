@@ -20,6 +20,7 @@ import concurrent.futures
 import errno
 import logging
 import platform
+import re
 import socket
 import struct
 import time
@@ -47,7 +48,7 @@ class DiscoveredPrinter:
 
     host: str
     port: int
-    printer_type: str  # "octoprint", "moonraker", "bambu", "elegoo", "prusalink", "duet", "unknown"
+    printer_type: str  # "octoprint", "moonraker", "creality", "bambu", "elegoo", "prusalink", "duet", "unknown"
     name: str = ""
     version: str = ""
     serial: str = ""
@@ -61,8 +62,8 @@ class DiscoveredPrinter:
         """The host a saved config wants for this printer.
 
         HTTP backends keep the port they answered on (OctoPrint on 80 or
-        5000, Moonraker on 7125, 4408 or 80, PrusaLink on 80 or 8080), or the
-        saved printer is looked for on port 80.  Bambu and Elegoo speak
+        5000, Moonraker and Creality on 7125, 4408 or 80, PrusaLink on 80 or
+        8080), or the saved printer is looked for on port 80.  Bambu and Elegoo speak
         MQTT / SDCP on fixed ports their adapters own, so they get the bare
         address.
         """
@@ -136,7 +137,8 @@ def discover_printers(
 
     Args:
         timeout: Seconds each search gets.  The pass over every address
-            gets at least 12, and ends sooner when it has checked them all.
+            gets at least :data:`_PASS_FLOOR_S`, and ends sooner when it has
+            checked them all.
         subnet: Optional subnet to scan (e.g. "192.168.1"). If None,
             auto-detects from the default network interface.
         methods: List of methods to use.  Default: every one of
@@ -146,7 +148,9 @@ def discover_printers(
             (one sentence on what it did).
 
     Returns:
-        List of discovered printers, deduplicated by host+port.
+        List of discovered printers, deduplicated by host+port.  A Klipper
+        printer that asks for its key is left out and named in *report*, with
+        what it needs.
     """
     if methods is None:
         methods = list(DEFAULT_METHODS)
@@ -198,14 +202,28 @@ def discover_printers(
                 _tell(told, future_to_method[future], ran=False, said=_SEARCH_FAILED)
 
     deduped = _deduplicate(all_printers)
-    _annotate_trust(deduped)
-    return deduped
+    _type_creality(deduped, timeout=_ANSWER_TIMEOUT_S)
+    listed = [p for p in deduped if not _asks_for_its_key(p)]
+    for printer in deduped:
+        if _asks_for_its_key(printer):
+            _tell(told, "http_probe", ran=False, found=1, said=_key_wanted(printer))
+    _annotate_trust(listed)
+    return listed
 
 
-#: How long an address that accepted a connection has to answer.
+#: How long an address has to open its first connection, and how long each
+#: port after that.
+_FIRST_CONNECT_S = 1.2
+_NEXT_CONNECT_S = 0.5
+#: How long an address that accepted a connection has to answer, and how long
+#: once it has left a question unanswered.
 _ANSWER_TIMEOUT_S = 2.0
+_ANSWER_AGAIN_S = 0.5
+#: How many addresses each of the two passes over the network asks at once.
+#: Each holds a connection, and a program a desktop app starts may have 256 files open.
+_ASKED_AT_ONCE = 85
 #: The least time the pass over every address gets, in seconds.
-_PASS_FLOOR_S = 12.0
+_PASS_FLOOR_S = 16.0
 
 
 def _pass_seconds(timeout: float) -> float:
@@ -246,7 +264,9 @@ def nothing_found(report: list[dict[str, Any]]) -> dict[str, Any]:
     order = {method: i for i, method in enumerate(DEFAULT_METHODS)}
     rows = sorted(report, key=lambda row: order.get(str(row.get("method")), len(order)))
     could_not = [row for row in rows if not row.get("ran")]
-    if rows and len(could_not) == len(rows):
+    if any(row.get("found") for row in could_not):
+        message = "Kiln found a printer on this network that asks for its key before it answers."
+    elif rows and len(could_not) == len(rows):
         message = "Kiln could not search this network for printers."
     elif could_not:
         message = "Kiln found no printers on this network, and part of the search could not run."
@@ -256,10 +276,18 @@ def nothing_found(report: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _identified(
-    host: str, port: int, printer_type: str, expected_key: str | None, resp: requests.Response, method: str
+    host: str,
+    port: int,
+    printer_type: str,
+    expected_key: str | None,
+    resp: requests.Response,
+    method: str,
+    found: list[DiscoveredPrinter],
 ) -> DiscoveredPrinter | None:
-    """The printer *resp* says is at this address, or ``None``."""
+    """The printer *resp* says is at this address, or ``None``.  *found* is
+    what the same address answered as before."""
     name = version = ""
+    let_in = True
     if resp.status_code == 200:
         data = resp.json()
         if printer_type == "moonraker" and isinstance(data, dict) and isinstance(data.get("result"), dict):
@@ -268,6 +296,8 @@ def _identified(
             return None
         name = data.get("text", data.get("hostname", ""))
         if printer_type == "octoprint":
+            if "moonraker" in str(name).lower():
+                return None  # a Klipper printer, listed as itself
             version = data.get("server", "")
         elif printer_type == "moonraker":
             name = name or _klipper_hostname(host, port)
@@ -278,8 +308,14 @@ def _identified(
             # rr_connect reports the controller model, which is the
             # only human-readable identity the board offers here.
             name = data.get("boardType", "Duet")
+    elif resp.status_code == 401 and printer_type == "moonraker" and _is_klippers_refusal(resp):
+        let_in = False
     elif resp.status_code == 401 and printer_type == "prusalink":
-        name = "PrusaLink"  # Prusa Link requires auth: a 401 still means it is there
+        # Prusa Link requires auth: a 401 still means it is there, unless it is a Klipper printer's.
+        klipper_here = any(p.printer_type == "moonraker" for p in found)
+        if _is_klippers_refusal(resp) or (klipper_here and not _asks_as_prusa_link_does(resp)):
+            return None
+        name = "PrusaLink"
     else:
         return None
     return DiscoveredPrinter(
@@ -288,9 +324,36 @@ def _identified(
         printer_type=printer_type,
         name=str(name),
         version=str(version),
-        api_available=True,
+        api_available=let_in,
         discovery_method=method,
     )
+
+
+def _is_klippers_refusal(resp: requests.Response) -> bool:
+    """Whether *resp* is a Klipper printer turning down a question asked without its key."""
+    try:
+        return resp.json()["error"]["code"] == resp.status_code
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
+def _asks_as_prusa_link_does(resp: requests.Response) -> bool:
+    """Whether *resp* asks for the kind of login Prusa Link takes."""
+    return resp.headers.get("WWW-Authenticate", "").lower().startswith(("digest", "apikey"))
+
+
+def _asks_for_its_key(found: DiscoveredPrinter) -> bool:
+    """Whether *found* is a Klipper printer that answers only with its key."""
+    return found.printer_type in ("moonraker", "creality") and not found.api_available
+
+
+def _key_wanted(found: DiscoveredPrinter) -> str:
+    """What to say about a Klipper printer that answers only with its key."""
+    from kiln.printer_backends import backend_for, needs_sentence
+
+    backend = backend_for(found.printer_type)
+    needs = needs_sentence(found.printer_type, backend.needs if backend else ())
+    return f"The printer at {found.address} answered and asked for its key. {needs}"
 
 
 def _klipper_hostname(host: str, port: int) -> str:
@@ -304,7 +367,69 @@ def _klipper_hostname(host: str, port: int) -> str:
 
 def _already_found(printer_type: str, found: list[DiscoveredPrinter]) -> bool:
     """Whether this is the same Klipper printer answering on a second port."""
-    return printer_type == "moonraker" and any(p.printer_type == "moonraker" for p in found)
+    return printer_type == "moonraker" and any(p.printer_type == "moonraker" and p.api_available for p in found)
+
+
+def _keep(printer: DiscoveredPrinter | None, found: list[DiscoveredPrinter]) -> None:
+    """Add *printer* to what its address answered as.  A Klipper printer is
+    listed once, at a port that answers without its key when there is one."""
+    if printer is None:
+        return
+    if printer.printer_type == "moonraker":
+        asked_for_key = [p for p in found if p.printer_type == "moonraker"]
+        if asked_for_key and not printer.api_available:
+            return
+        for p in asked_for_key:
+            found.remove(p)
+    found.append(printer)
+
+
+#: The page a Creality printer names its own model on.
+_CREALITY_PAGE_PORT = 80
+_CREALITY_PAGE = "/info"
+
+
+def _creality_makes(model: str) -> bool:
+    """Whether *model*, as a printer names itself, is one Creality makes: its
+    code (``F008``), or a name Kiln's catalog has a Creality printer under."""
+    from kiln.printer_declaration import PrinterDeclarationError, declare_printer
+
+    named = model.split("_", 1)[0]  # "K1C_CFS-C" is a K1C
+    if re.fullmatch(r"F\d{3}", named):
+        return True
+    for spelled in (named, named.removeprefix("CR-")):  # "CR-K1 Max" is a K1 Max
+        try:
+            if declare_printer(None, spelled).make == "Creality":
+                return True
+        except PrinterDeclarationError:
+            continue
+    return False
+
+
+def _says_it_is_a_creality(host: str, timeout: float) -> bool:
+    """Whether the printer at *host* names itself as a model Creality makes."""
+    try:
+        page = requests.get(f"http://{host}:{_CREALITY_PAGE_PORT}{_CREALITY_PAGE}", timeout=timeout).json()
+        return bool(page["mac"]) and _creality_makes(page["model"])
+    except Exception:  # noqa: BLE001 -- a page Kiln cannot read names no printer
+        return False
+
+
+def _type_creality(printers: list[DiscoveredPrinter], *, timeout: float) -> None:
+    """Type each Klipper printer that says it is a Creality as one, so it is
+    set up with its filament box and its camera."""
+    klipper = [p for p in printers if p.printer_type == "moonraker"]
+    if not klipper:
+        return
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(len(klipper), _ASKED_AT_ONCE))
+    try:
+        asked = {executor.submit(_says_it_is_a_creality, p.host, timeout): p for p in klipper}
+        done, _late = concurrent.futures.wait(asked, timeout=timeout * 2)
+        for future in done:
+            if future.result():
+                asked[future].printer_type = "creality"
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def probe_host(host: str, timeout: float = 3.0) -> list[DiscoveredPrinter]:
@@ -342,12 +467,11 @@ def probe_host(host: str, timeout: float = 3.0) -> list[DiscoveredPrinter]:
         url = f"http://{host}:{port}{path}"
         try:
             resp = requests.get(url, timeout=timeout)
-            printer = _identified(host, port, printer_type, expected_key, resp, "manual")
-            if printer is not None:
-                results.append(printer)
+            _keep(_identified(host, port, printer_type, expected_key, resp, "manual", results), results)
         except (requests.ConnectionError, requests.Timeout, requests.JSONDecodeError, OSError):
             pass
 
+    _type_creality(results, timeout=timeout)
     return results
 
 
@@ -557,7 +681,7 @@ def _try_lan_ports(
             if _port_answers(host, port, per_port)
         ]
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=128)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=_ASKED_AT_ONCE)
     try:
         futures = [executor.submit(_check, i) for i in range(1, 255)]
         done, _pending = concurrent.futures.wait(futures, timeout=timeout)
@@ -586,26 +710,32 @@ def _try_http_probe(
     """
     results: list[DiscoveredPrinter] = []
     window = _pass_seconds(timeout)
-    # Short enough that a pass over silent addresses fits the window.
-    connect_timeout = min(window / 32, 1.0)
+    # A longer scan waits longer at each address; silent addresses alone never fill the window.
+    first_connect = min(max(_FIRST_CONNECT_S, timeout / 10), _ANSWER_TIMEOUT_S)
+    next_connect = min(max(_NEXT_CONNECT_S, timeout / 30), _ANSWER_TIMEOUT_S)
 
     def _probe_single(host_num: int) -> list[DiscoveredPrinter]:
         host = f"{subnet}.{host_num}"
         found: list[DiscoveredPrinter] = []
-        silent: set[int] = set()
+        silent: set[int] = set()  # ports that never opened
+        answer: dict[int, float] = {}  # how long each open port has for its next question
+        connect = first_connect
 
         for port, path, expected_key, printer_type in _PROBE_TARGETS:
             if path is None or port in silent or _already_found(printer_type, found):
                 continue
 
             url = f"http://{host}:{port}{path}"
+            limits = (first_connect if port in answer else connect, answer.get(port, _ANSWER_TIMEOUT_S))
+            connect = next_connect
             try:
-                resp = requests.get(url, timeout=(connect_timeout, _ANSWER_TIMEOUT_S))
-                printer = _identified(host, port, printer_type, expected_key, resp, "http_probe")
-                if printer is not None:
-                    found.append(printer)
-            except requests.Timeout:
+                resp = requests.get(url, timeout=limits)
+                answer[port] = _ANSWER_TIMEOUT_S
+                _keep(_identified(host, port, printer_type, expected_key, resp, "http_probe", found), found)
+            except requests.ConnectTimeout:
                 silent.add(port)
+            except requests.Timeout:
+                answer[port] = _ANSWER_AGAIN_S
             except (
                 requests.ConnectionError,
                 requests.JSONDecodeError,
@@ -615,7 +745,7 @@ def _try_http_probe(
 
         return found
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=50)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=_ASKED_AT_ONCE)
     try:
         futures = [executor.submit(_probe_single, i) for i in range(1, 255)]
         done, _pending = concurrent.futures.wait(futures, timeout=window)
@@ -729,15 +859,21 @@ def _deduplicate(
     """Remove duplicate printers, preferring the entry with more detail.
 
     Deduplicates by (host, port). When two entries share the same key,
-    the one with ``api_available=True`` wins; otherwise the first one
-    encountered is kept.
+    the one with ``api_available=True`` wins, then the one whose type is
+    known; otherwise the first one encountered is kept.  An entry of unknown
+    type is dropped when its host is listed as a printer that answered.
     """
     seen: dict[tuple[str, int], DiscoveredPrinter] = {}
     for p in printers:
         key = (p.host, p.port)
         existing = seen.get(key)
-        if existing is None or p.api_available and not existing.api_available:
+        if existing is None or _detail(p) > _detail(existing):
             seen[key] = p
         # else keep existing
 
-    return list(seen.values())
+    known = {p.host for p in seen.values() if _detail(p) == (True, True)}
+    return [p for p in seen.values() if p.printer_type != "unknown" or p.host not in known]
+
+
+def _detail(p: DiscoveredPrinter) -> tuple[bool, bool]:
+    return p.api_available, p.printer_type != "unknown"

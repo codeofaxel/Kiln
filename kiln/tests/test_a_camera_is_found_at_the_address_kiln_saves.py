@@ -67,6 +67,8 @@ KLIPPER = (
     ]}}),
     ("/server/info", {"result": {"klippy_state": "ready"}}),
 )
+#: The page a Creality printer keeps on the usual web port.
+CREALITY = serving(("/info", {"mac": "FCEE28000A1B", "model": "F005", "version": "1.0.0"}))
 PRUSA = (
     ("/api/v1/cameras/snap", picture),
     ("/api/v1/cameras", {"camera_list": [{"camera_id": "a", "connected": True}]}),
@@ -92,6 +94,12 @@ SET_UP: dict[tuple[str, int], dict[int, Port]] = {
     ("moonraker", 7125): {7125: serving(*KLIPPER), 80: serving(*KLIPPER, *camera("/webcam"), page=True)},
     ("moonraker", 80): {80: serving(*KLIPPER, *camera("/webcam"), page=True)},
     ("moonraker", 4408): {4408: serving(*KLIPPER, *camera("/webcam"), page=True), 7125: serving(*KLIPPER)},
+    # A Creality: the same service, with its page and camera on their own port.
+    ("creality", 7125): {
+        7125: serving(*KLIPPER), 4408: serving(*KLIPPER, *camera("/webcam"), page=True), 80: CREALITY,
+    },
+    ("creality", 4408): {4408: serving(*KLIPPER, *camera("/webcam"), page=True), 80: CREALITY},
+    ("creality", 80): {80: serving(*KLIPPER, *camera("/webcam"), page=True)},
     ("prusalink", 80): {80: serving(*PRUSA)},
     ("prusalink", 8080): {8080: serving(*PRUSA)},
 }
@@ -105,6 +113,8 @@ ITS_OWN_WAY = {
 
 def test_every_address_kilns_search_saves_has_its_printer_here() -> None:
     found_at = {(kind, port) for port, _path, _key, kind in _PROBE_TARGETS if kind not in ITS_OWN_WAY}
+    # A Klipper printer that says it is a Creality is saved as one, at the port it answered on.
+    found_at |= {("creality", port) for kind, port in found_at if kind == "moonraker"}
     assert found_at == set(SET_UP)
 
 

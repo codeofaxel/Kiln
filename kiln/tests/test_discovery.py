@@ -479,6 +479,7 @@ class TestDiscoverPrinters:
         with patch("kiln.discovery._try_mdns", return_value=[mdns_printer]) as mock_mdns, \
              patch("kiln.discovery._try_ssdp", return_value=[]), \
              patch("kiln.discovery._try_http_probe", return_value=[http_printer]) as mock_http, \
+             patch("kiln.discovery.requests.get", side_effect=requests.ConnectionError("no page")), \
              patch("kiln.discovery._detect_subnet", return_value="192.168.1"):
             results = discover_printers(timeout=5.0)
 
