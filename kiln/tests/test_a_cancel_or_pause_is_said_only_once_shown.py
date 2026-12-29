@@ -303,11 +303,19 @@ def quick_watch(monkeypatch):
     monkeypatch.setattr(server, "_LATE_PAUSE_WATCH_S", 5.0)
 
 
+def test_the_pause_sentence_says_how_long_kiln_watches(monkeypatch) -> None:
+    monkeypatch.setattr(server, "_LATE_PAUSE_EVERY_S", 0.05)
+    out = server._pause_print_on(_Printer(PrinterStatus.PRINTING), "fake")
+    assert out["message"].endswith(
+        "Kiln keeps watching for 15 minutes, and holds the bed warm if the printer shows the pause in that time."
+    )
+
+
 def test_a_pause_that_shows_late_is_held_without_being_asked_for_again(quick_watch) -> None:
     printer = _Printer(*[PrinterStatus.PRINTING] * 30, PrinterStatus.PAUSED)
     out = server._pause_print_on(printer, "fake")
     assert out["success"] is False and out["code"] == "PAUSE_NOT_SHOWN"
-    assert out["message"].endswith("Kiln keeps watching, and holds the bed warm once the printer shows the pause.")
+    assert "Kiln keeps watching" in out["message"]
     assert "`" not in out["message"] and "once more" not in out["message"]
     assert not server._pause_keepalive.is_running(printer) and printer.heat_sent == []
     assert _soon(lambda: server._pause_keepalive.is_running(printer)), "the hold begins when the printer shows the pause"

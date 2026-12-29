@@ -14688,7 +14688,10 @@ def _pause_print_on(
             _pause_keepalive.start_once_paused(
                 adapter, snapshot["tool"], snapshot["bed"], leave_nozzle=leave_nozzle, job=sent_to,
             )
-            out["message"] = f"{result.message} Kiln keeps watching, and holds the bed warm once the printer shows the pause."
+            out["message"] = (
+                f"{result.message} Kiln keeps watching for {int(_LATE_PAUSE_WATCH_S // 60)} minutes, and holds the "
+                "bed warm if the printer shows the pause in that time."
+            )
         return out
 
     # Start (or refresh) the keep-alive daemon.  Idempotent: if a
