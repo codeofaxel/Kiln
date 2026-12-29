@@ -330,12 +330,6 @@ def _read_said(path: Path) -> dict[str, Any] | None:
     return note if isinstance(note, dict) and note.get("name") else None
 
 
-def now_named(config_path: Path | None = None) -> str | None:
-    """The name Kiln gave the printer that was saved under the word, or ``None`` when it gave none."""
-    note = _read_said(config_path or _config_path())
-    return str(note["name"]) if note else None
-
-
 def _write_said(path: Path, note: dict[str, Any]) -> None:
     target = path.with_name(_SAID_FILE)
     beside = target.with_name(f"{target.name}.{os.getpid()}.tmp")
