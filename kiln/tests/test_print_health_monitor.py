@@ -459,8 +459,7 @@ class TestAutoPauseHonoring:
         assert "auto_pause_skipped" not in issue
         adapter.pause_print.assert_called_once()
         assert "auto_paused" not in issue
-        assert "Kiln sent the pause" in issue["auto_pause_error"]
-        assert "has not answered" in issue["auto_pause_error"]
+        assert "auto_pause_error" not in issue
 
     def test_low_confidence_does_not_pause(self, monkeypatch):
         monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)

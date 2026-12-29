@@ -311,9 +311,15 @@ def test_a_filament_the_file_leaves_takes_the_color_loaded_at_the_tool_door(tmp_
         asked.append(adapter)
         return ["#123456", "#654321"]
 
-    import kiln.server as server
+    import types
 
-    printer = object()
+    import kiln.server as server
+    from kiln.multi_material import KIND_AMS, MultiMaterialStatus
+
+    # A printer with a filament changer of two slots: one that shows none is sliced one filament.
+    printer = types.SimpleNamespace(
+        get_multi_material_status=lambda: MultiMaterialStatus(kind=KIND_AMS, driven_by_kiln=True, source="read", num_slots=2),
+    )
     monkeypatch.setattr(server, "_resolve_adapter", lambda _name=None, *a, **k: printer)
     monkeypatch.setattr(slicer_filament, "loaded_slot_colors", loaded)
     source = files.without_any_color(files.compose(tmp_path), tmp_path / "bare.3mf")

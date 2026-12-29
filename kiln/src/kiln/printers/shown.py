@@ -145,6 +145,13 @@ def pause_not_shown(adapter: Any, before: float = float("inf"), within: float | 
     return f"Kiln sent the pause, but {said}. {CHECK_AGAIN.format(do='pause')}"
 
 
+def note_asked_for(adapter: Any) -> None:
+    """Note that the ending of the print on *adapter* was asked for."""
+    from kiln.auto_record_hook import note_cancel_requested
+
+    note_cancel_requested(adapter)
+
+
 def cancel_print(adapter: Any, *, note: bool = True, within: float | None = None) -> PrintResult:
     """Cancel the print on *adapter*: the printer's own answer once it shows
     the print stopped, and an answer that says it does not otherwise.
@@ -153,14 +160,14 @@ def cancel_print(adapter: Any, *, note: bool = True, within: float | None = None
     deliberate stop does, unless *note* is false (a cancel sent again).
     Raises what the adapter's own cancel raises."""
     if note:
-        from kiln.auto_record_hook import note_cancel_requested
-
-        note_cancel_requested(adapter)
+        note_asked_for(adapter)
     result = adapter.cancel_print()
     if getattr(result, "success", True) is False:
         return result
     why = cancel_not_shown(adapter, within=within)
     if why is None:
+        if not note:
+            note_asked_for(adapter)  # it stopped for a cancel sent again: an ending that was asked for
         return result
     return CodedPrintResult(success=False, message=why, code=CODE_CANCEL_NOT_SHOWN)
 

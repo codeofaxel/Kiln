@@ -414,7 +414,33 @@ def test_an_automatic_pause_the_printer_does_not_show_is_not_recorded_as_a_pause
     issue = session.issues[-1]
     assert printer.pauses == 1
     assert not issue.get("auto_paused")
-    assert "still says it is printing" in issue.get("auto_pause_error", "")
+    assert "auto_pause_error" not in issue, "looked at once: whether it paused is read at the next check"
+
+
+def test_an_automatic_pause_for_work_on_the_filament_is_waited_for_and_held(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.PRINTING, PrinterStatus.PAUSED)
+    registry = MagicMock()
+    registry.get.return_value = printer
+    monkeypatch.setattr("kiln.registry.get_printer_registry", lambda: registry)
+    monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)
+    monitor = PrintHealthMonitor()
+    session = MonitorSession(session_id="p", printer_name="fake", job_id="job", policy=MonitorPolicy())
+    monitor._sessions["p"] = session
+    monitor.report_issue("p", "filament_out", 1.0, detail="the spool ran out")
+    assert session.issues[-1].get("auto_paused") is True
+    assert server._pause_keepalive.is_running(printer), "the bed is held for a pause that showed"
+
+
+def test_a_cancel_sent_again_that_stops_the_print_is_noted_as_asked_for(monkeypatch) -> None:
+    import kiln.auto_record_hook as hook
+    from kiln.printers import shown
+
+    noted: list[Any] = []
+    monkeypatch.setattr(hook, "note_cancel_requested", lambda adapter: noted.append(adapter))
+    shown.cancel_print(_Printer(PrinterStatus.PRINTING), note=False)
+    assert noted == [], "a cancel sent again that is not shown notes nothing more"
+    shown.cancel_print(_Printer(PrinterStatus.IDLE), note=False)
+    assert len(noted) == 1
 
 
 def test_the_health_watch_never_waits_behind_a_pause(monkeypatch) -> None:
@@ -445,6 +471,9 @@ def test_the_automatic_cancel_is_noted_as_asked_for_once(monkeypatch) -> None:
     for _ in range(4):
         monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
     assert printer.cancels == 4 and len(noted) == 1
+    printer.after = [PrinterStatus.IDLE]
+    monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert len(noted) == 2, "the cancel that landed is an ending that was asked for"
 
 
 def test_a_cancel_that_landed_between_checks_is_not_sent_again(monkeypatch) -> None:

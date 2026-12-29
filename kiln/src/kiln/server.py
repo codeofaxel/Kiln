@@ -13782,9 +13782,7 @@ def _cancel_print_on(
         # ended print -- a recorded cancel, no watchdogs, targets restored
         # -- and each of those is wrong while the job has not finished, so
         # the ending bookkeeping is undone and the rest skipped.
-        # The pause keep-alive stays stopped: the firmware holds its own
-        # targets through this pause, and the adapter already said what the
-        # heaters are doing.
+        # A hold already running for a paused print stays: it may be resumed.
         try:
             from kiln.auto_record_hook import clear_cancel_intent
             from kiln.printers.base import outcome_printer_name

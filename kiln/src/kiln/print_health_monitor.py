@@ -1175,11 +1175,12 @@ class PrintHealthMonitor:
             from kiln.server import _pause_print_on
 
             filament_work = _works_the_filament(issue_type)
-            # Sent and looked at once: the next check reads whether it paused,
-            # so nothing this watch does next waits behind a pause.
+            # Sent and looked at once, so nothing this watch does next waits
+            # behind a pause.  A pause for work on the filament is waited for:
+            # its bed is held warm, and only a pause that showed is held.
             paused = _pause_print_on(
                 adapter, session.printer_name, keep_temps=filament_work, leave_nozzle=filament_work,
-                shows_within=0.0,
+                shows_within=None if filament_work else 0.0,
             )
         except Exception as exc:
             issue["auto_pause_error"] = _plain_words.said(exc)
@@ -1192,7 +1193,10 @@ class PrintHealthMonitor:
             return
 
         if isinstance(paused, dict) and paused.get("success") is False:
-            # Turned down, or taken and not shown: the print may still be running.
+            if paused.get("code") == "PAUSE_NOT_SHOWN" and not filament_work:
+                # Sent, and looked at once: whether it paused is read at the next check.
+                return
+            # Turned down, or waited for and not shown: the print may still be running.
             issue["auto_pause_error"] = str(paused.get("message") or "The printer did not show the pause.")
             logger.warning(
                 "Auto-pause not confirmed for session %s issue %s: %s",
@@ -1466,6 +1470,8 @@ class PrintHealthMonitor:
         # is read before another goes out.  The ending is noted as asked for
         # once, with the first cancel.
         landed = tracker.cancel_tries > 0 and shown.cancel_not_shown(adapter, within=0.0) is None
+        if landed:
+            shown.note_asked_for(adapter)
         tracker.cancel_tries += 1
         try:
             answer = None if landed else shown.cancel_print(adapter, note=tracker.cancel_tries == 1)
