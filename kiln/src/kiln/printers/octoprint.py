@@ -113,11 +113,10 @@ def _map_flags_to_status(flags: dict[str, Any]) -> PrinterStatus:
     """Translate OctoPrint state-flag booleans to a :class:`PrinterStatus`."""
     if flags.get("cancelling"):
         return PrinterStatus.CANCELLING
-    # A print that is pausing still carries its printing flag.
-    if flags.get("paused") or flags.get("pausing"):
-        return PrinterStatus.PAUSED
     if flags.get("printing"):
         return PrinterStatus.PRINTING
+    if flags.get("paused") or flags.get("pausing"):
+        return PrinterStatus.PAUSED
     if flags.get("error") or flags.get("closedOrError"):
         return PrinterStatus.ERROR
     if flags.get("ready") and flags.get("operational"):
