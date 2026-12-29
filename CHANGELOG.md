@@ -22,6 +22,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Change a printer's code, key or password and Kiln signs in with the new one right away, no restart.** A login the printer turns down never replaces one that works.
 - **Saving a printer says whether it let Kiln in, turned the code down, or did not answer.**
 - **An emergency stop the printer did not confirm is never called a success.**
+- **A cancel or a pause the printer did not show is not called done.**
 - **In Hermes, Kiln asks you in the chat before it acts.** Terminal commands its agent runs can only read, pause or stop.
 - **Terms of Use and Privacy Policy updated: the fee on a mailed print is 5% or $1, whichever is more, up to $200.**
 
