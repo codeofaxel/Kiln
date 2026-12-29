@@ -16,7 +16,6 @@ from queue import Empty, Queue
 from typing import Any, TextIO
 
 from kiln import plain_words as _plain_words
-from kiln.auto_record_hook import note_cancel_requested
 from kiln.print_watchdog import (
     DEFAULT_NO_RISE_TIMEOUT_S,
     DEFAULT_WARMUP_TIMEOUT_S,
@@ -351,7 +350,9 @@ class _EmergencyTracker:
 
     consecutive_thermal_critical: int = 0
     pause_attempted: bool = False
+    # Set once the printer has shown the cancel; until then it is sent again.
     cancel_attempted: bool = False
+    cancel_tries: int = 0
     # The heaters whose alarm has been announced and has not cleared since.
     heaters_said: set[str] = field(default_factory=set)
 
@@ -1174,7 +1175,7 @@ class PrintHealthMonitor:
             from kiln.server import _pause_print_on
 
             filament_work = _works_the_filament(issue_type)
-            _pause_print_on(
+            paused = _pause_print_on(
                 adapter, session.printer_name, keep_temps=filament_work, leave_nozzle=filament_work,
             )
         except Exception as exc:
@@ -1184,6 +1185,17 @@ class PrintHealthMonitor:
                 session.session_id,
                 issue_type,
                 exc,
+            )
+            return
+
+        if isinstance(paused, dict) and paused.get("success") is False:
+            # Turned down, or taken and not shown: the print may still be running.
+            issue["auto_pause_error"] = str(paused.get("message") or "The printer did not show the pause.")
+            logger.warning(
+                "Auto-pause not confirmed for session %s issue %s: %s",
+                session.session_id,
+                issue_type,
+                issue["auto_pause_error"],
             )
             return
 
@@ -1430,8 +1442,8 @@ class PrintHealthMonitor:
         ):
             return
 
-        # Conditions met — execute cancel best-effort.
-        tracker.cancel_attempted = True
+        # Conditions met.  The cancel counts as done only once the printer
+        # shows it; until then it is sent again at each check.
         try:
             from kiln.registry import get_printer_registry
 
@@ -1445,16 +1457,28 @@ class PrintHealthMonitor:
             )
             return
 
-        note_cancel_requested(adapter)
+        from kiln.printers import shown
+
+        tracker.cancel_tries += 1
         try:
-            adapter.cancel_print()
+            answer = shown.cancel(adapter)
         except Exception as exc:
+            why = _plain_words.sentence(exc)
+        else:
+            why = None if getattr(answer, "success", True) is not False else str(answer.message)
+            if why is not None and not shown.not_shown(answer):
+                # Turned down: nothing was stopped, so no ending was asked for.
+                self._withdraw_cancel_note(adapter)
+        if why is not None:
             logger.warning(
-                "Auto-cancel failed for session %s: %s",
+                "Auto-cancel not confirmed for session %s (try %d): %s",
                 session.session_id,
-                exc,
+                tracker.cancel_tries,
+                why,
             )
+            self._say_cancel_not_confirmed(session, tracker, why)
             return
+        tracker.cancel_attempted = True
 
         logger.warning(
             "Auto-cancelled printer %s — sustained thermal critical "
@@ -1486,6 +1510,45 @@ class PrintHealthMonitor:
                 session.session_id,
                 exc,
             )
+
+    @staticmethod
+    def _withdraw_cancel_note(adapter: Any) -> None:
+        """Forget that an ending was asked for on *adapter*.  Never raises."""
+        try:
+            from kiln.auto_record_hook import clear_cancel_intent
+            from kiln.printers.base import outcome_printer_name
+
+            clear_cancel_intent(outcome_printer_name(adapter))
+        except Exception as exc:  # noqa: BLE001 -- bookkeeping never stops a check
+            logger.debug("cancel note not withdrawn: %s", exc)
+
+    @staticmethod
+    def _say_cancel_not_confirmed(session: Any, tracker: _EmergencyTracker, why: str) -> None:
+        """Keep one issue on the session saying the automatic cancel has not been shown."""
+        detail = (
+            "The printer stayed too hot after Kiln paused it, so Kiln sent a cancel, and the printer has not "
+            f"shown that the print stopped. {why} Kiln sends the cancel again at each check. If the printer "
+            "is still heating, switch it off at its power switch."
+        )
+        try:
+            for issue in session.issues:
+                if issue.get("issue_type") == "auto_cancel_not_confirmed":
+                    issue.update(detail=detail, tries=tracker.cancel_tries, reported_at=time.time())
+                    return
+            session.issues.append(
+                {
+                    "issue_type": "auto_cancel_not_confirmed",
+                    "confidence": 1.0,
+                    "detail": detail,
+                    "auto_pause_triggered": False,
+                    "auto_cancel_triggered": False,
+                    "tries": tracker.cancel_tries,
+                    "reported_at": time.time(),
+                    "snapshot_count": len(session.snapshots),
+                }
+            )
+        except Exception as exc:  # pragma: no cover -- defensive
+            logger.debug("Failed to record the unconfirmed auto-cancel on session %s: %s", session.session_id, exc)
 
     # -- health check helpers ----------------------------------------------
 

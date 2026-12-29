@@ -467,7 +467,7 @@ def format_action(
     """
     if json_mode:
         return json.dumps(
-            {"status": "success", "data": {"action": action, **result}},
+            {"status": "success" if result.get("success", True) else "error", "data": {"action": action, **result}},
             indent=2,
             sort_keys=False,
         )

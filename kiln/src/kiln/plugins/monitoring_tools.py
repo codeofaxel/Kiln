@@ -25,7 +25,7 @@ from typing import Any
 
 from kiln import plain_words as _plain_words
 from kiln import print_keeping
-from kiln.auto_record_hook import clear_cancel_intent, note_cancel_requested
+from kiln.auto_record_hook import clear_cancel_intent
 from kiln.errors import HostedUnavailableError
 from kiln.events import EventType
 from kiln.print_figures import REPLY_KEY, report_of
@@ -586,11 +586,14 @@ class _PrintWatcher:
         it is tried again: at the next look, or, for a cancel the printer may
         have got and be carrying out, once that has had time to show.  A printer
         that can't cancel is paused instead, and the watch is done."""
-        note_cancel_requested(self._adapter)
+        from kiln.printers import shown
+
         maybe_taken = False
         try:
-            answer = self._adapter.cancel_print()
+            answer = shown.cancel(self._adapter)
             why = str(answer.message) if getattr(answer, "success", True) is False else None
+            # Taken and not shown yet: it may be carrying the cancel out.
+            maybe_taken = shown.not_shown(answer)
             if getattr(answer, "code", None) == "CANCEL_UNSUPPORTED_PAUSED_INSTEAD":
                 self._paused_instead, why = str(answer.message), None
                 clear_cancel_intent(outcome_printer_name(self._adapter))
@@ -1353,7 +1356,10 @@ class _MonitoringToolsPlugin:
                             # a shift or a warp is not one to keep heaters on for.
                             from kiln.server import _pause_print_on
 
-                            _pause_print_on(adapter, printer_name or "default", keep_temps=False)
+                            paused = _pause_print_on(adapter, printer_name or "default", keep_temps=False)
+                            if isinstance(paused, dict) and paused.get("success") is False:
+                                # Turned down, or taken and not shown: said below, never called paused.
+                                raise RuntimeError(str(paused.get("message") or "The printer did not show the pause."))
                             auto_paused = True
                             result["failure_detection"]["auto_paused"] = True
                             result["failure_detection"]["message"] = (

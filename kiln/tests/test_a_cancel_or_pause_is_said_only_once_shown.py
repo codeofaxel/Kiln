@@ -1,0 +1,458 @@
+"""A print is called canceled or paused only once the printer shows it.
+
+A printer that takes the command and goes on printing, or that cannot be
+read, is never answered with "Print cancelled." or "Print paused.": at the
+tools, in the terminal, in a watch that was asked to cancel, and when Kiln
+cancels by itself because a printer stayed too hot.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from click.testing import CliRunner
+
+from kiln import server
+from kiln.print_health_monitor import (
+    HealthMetric,
+    HealthSeverity,
+    MonitorPolicy,
+    MonitorSession,
+    PrinterHealthReport,
+    PrintHealthMonitor,
+)
+from kiln.printers.base import (
+    JobProgress,
+    PrinterAdapter,
+    PrinterCapabilities,
+    PrinterFile,
+    PrinterState,
+    PrinterStatus,
+    PrintResult,
+    UploadResult,
+)
+from kiln.registry import PrinterRegistry
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "kiln"
+
+
+class _Printer(PrinterAdapter):
+    """A printer that reads as *after* once it has taken a cancel or a pause.
+
+    *after* is the readings it gives from then on, the last one for good;
+    ``None`` in it is a reading that fails.  *takes* ``False`` is a printer
+    that turns the command down.
+    """
+
+    def __init__(self, *after: PrinterStatus | None, takes: bool = True, host: str = "shown.test") -> None:
+        self.host = host
+        self.serial = ""
+        self.status: PrinterStatus | None = PrinterStatus.PRINTING
+        self.after = list(after)
+        self.takes = takes
+        self.told = False
+        self.cancels = 0
+        self.pauses = 0
+        self.readings = 0
+        self.heat_sent: list[tuple[str, float]] = []
+
+    @property
+    def name(self) -> str:
+        return "fake"
+
+    @property
+    def capabilities(self) -> PrinterCapabilities:
+        return PrinterCapabilities(can_set_temp=True)
+
+    def get_state(self) -> PrinterState:
+        if self.told and self.after:
+            self.readings += 1
+            self.status = self.after.pop(0) if len(self.after) > 1 else self.after[0]
+        if self.status is None:
+            raise ConnectionError("printer did not answer")
+        return PrinterState(
+            state=self.status, connected=True, tool_temp_actual=210.0, tool_temp_target=210.0,
+            bed_temp_actual=60.0, bed_temp_target=60.0,
+        )
+
+    def get_job(self) -> JobProgress:
+        return JobProgress(file_name="bracket.gcode", completion=40.0)
+
+    def cancel_print(self) -> PrintResult:
+        self.cancels += 1
+        if not self.takes:
+            return PrintResult(success=False, message="The printer turned the cancel down.")
+        self.told = True
+        return PrintResult(success=True, message="Print cancelled.")
+
+    def pause_print(self) -> PrintResult:
+        self.pauses += 1
+        if not self.takes:
+            return PrintResult(success=False, message="The printer turned the pause down.")
+        self.told = True
+        return PrintResult(success=True, message="Print paused.")
+
+    def _resume_print_impl(self) -> PrintResult:
+        return PrintResult(success=True, message="resumed")
+
+    def emergency_stop(self) -> PrintResult:
+        self.status = PrinterStatus.ERROR
+        return PrintResult(success=True, message="stopped")
+
+    def set_tool_temp(self, target: float) -> bool:
+        self.heat_sent.append(("tool", target))
+        return True
+
+    def set_bed_temp(self, target: float) -> bool:
+        self.heat_sent.append(("bed", target))
+        return True
+
+    def list_files(self) -> list[PrinterFile]:
+        return []
+
+    def upload_file(self, file_path: str) -> UploadResult:
+        return UploadResult(success=True, file_name=file_path, message="ok")
+
+    def _start_print_impl(self, file_name: str, **kwargs: Any) -> PrintResult:
+        return PrintResult(success=True, message="started")
+
+    def _load_filament_impl(self, plan: Any) -> Any:
+        raise NotImplementedError
+
+    def _unload_filament_impl(self, plan: Any) -> Any:
+        raise NotImplementedError
+
+    def _purge_filament_impl(self, plan: Any) -> Any:
+        raise NotImplementedError
+
+    def send_gcode(self, commands: list[str]) -> bool:
+        return True
+
+    def delete_file(self, file_name: str) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    """A fresh registry, hold and database per test, and a short wait for a printer to show a command."""
+    import kiln.auto_record_hook as hook
+    import kiln.persistence as persistence
+    import kiln.registry as registry_module
+
+    monkeypatch.setenv("KILN_DB_PATH", str(tmp_path / "kiln.db"))
+    monkeypatch.setattr(persistence, "_db", None)
+    registry = PrinterRegistry()
+    monkeypatch.setattr(server, "_registry", registry)
+    monkeypatch.setattr(registry_module, "get_printer_registry", lambda: registry)
+    monkeypatch.setattr(server, "_print_watchdogs", {})
+    monkeypatch.setattr(server, "_pause_keepalive", server._PauseKeepAlive())
+    monkeypatch.setattr(server, "_PAUSE_KEEPALIVE_INTERVAL_S", 3600.0)
+    monkeypatch.setattr(hook, "_HOOK_STATE", hook._HookState())
+    try:
+        from kiln.printers import shown
+    except ImportError:
+        shown = None
+    if shown is not None:
+        monkeypatch.setattr(shown, "CANCEL_SHOWS_S", 0.6)
+        monkeypatch.setattr(shown, "PAUSE_SHOWS_S", 0.6)
+        monkeypatch.setattr(shown, "SHOWS_EVERY_S", 0.05)
+    yield
+    hold = server._pause_keepalive
+    with hold._lock:
+        entries = list(hold._entries.values())
+        hold._entries.clear()
+    for entry in entries:
+        entry["stop_event"].set()
+        entry["thread"].join(timeout=2.0)
+
+
+NOT_STOPPED = [
+    (PrinterStatus.PRINTING, "still says it is printing"),
+    (PrinterStatus.PAUSED, "paused, not canceled"),
+    (PrinterStatus.BUSY, "still says it is busy"),
+    (PrinterStatus.UNKNOWN, "does not say whether it stopped"),
+    (PrinterStatus.OFFLINE, "has not answered since"),
+    (PrinterStatus.STALE, "has not answered since"),
+    (None, "has not answered since"),
+]
+
+
+# ---------------------------------------------------------------------------
+# The cancel tool's engine
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("reads", "said"), NOT_STOPPED)
+def test_a_cancel_the_printer_takes_and_does_not_show_is_never_called_cancelled(reads, said) -> None:
+    printer = _Printer(reads)
+    out = server._cancel_print_on(printer, "fake")
+    assert out["success"] is False
+    assert out["code"] == "CANCEL_NOT_SHOWN"
+    assert "Print cancelled" not in out["message"]
+    assert said in out["message"]
+    assert "printer's own screen" in out["message"]
+
+
+@pytest.mark.parametrize("reads", [PrinterStatus.IDLE, PrinterStatus.ERROR, PrinterStatus.CANCELLING])
+def test_a_cancel_the_printer_shows_is_a_success(reads) -> None:
+    out = server._cancel_print_on(_Printer(reads), "fake")
+    assert out["success"] is True
+    assert out["message"] == "Print cancelled."
+
+
+def test_a_printer_slow_to_show_a_cancel_is_waited_for() -> None:
+    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.PRINTING, PrinterStatus.PRINTING, PrinterStatus.IDLE)
+    out = server._cancel_print_on(printer, "fake")
+    assert out["success"] is True
+    assert printer.readings >= 4
+
+
+def test_a_cancel_the_printer_turns_down_is_the_printers_own_answer_and_is_not_waited_on() -> None:
+    printer = _Printer(PrinterStatus.PRINTING, takes=False)
+    began = time.monotonic()
+    out = server._cancel_print_on(printer, "fake")
+    assert out["success"] is False
+    assert out["message"] == "The printer turned the cancel down."
+    assert time.monotonic() - began < 0.5
+
+
+def test_a_print_whose_cancel_is_not_shown_stays_watched_and_its_ending_stays_asked_for() -> None:
+    from kiln.auto_record_hook import cancel_intent_pending
+    from kiln.printers.base import outcome_printer_name
+
+    printer = _Printer(PrinterStatus.PRINTING)
+    watchdog = MagicMock()
+    server._print_watchdogs["fake"] = watchdog
+    out = server._cancel_print_on(printer, "fake", preserve_temperatures=True)
+    assert out["success"] is False
+    assert "fake" in server._print_watchdogs, "the print may still be running: it stays watched"
+    assert printer.heat_sent == [], "no heat is set for a print that may still be running"
+    assert cancel_intent_pending(outcome_printer_name(printer)), "a cancel that lands late is still a cancel"
+
+
+# ---------------------------------------------------------------------------
+# The pause tool's engine
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reads", "said"),
+    [
+        (PrinterStatus.PRINTING, "still says it is printing"),
+        (PrinterStatus.BUSY, "still says it is busy"),
+        (PrinterStatus.UNKNOWN, "does not say whether it paused"),
+        (PrinterStatus.OFFLINE, "has not answered since"),
+        (None, "has not answered since"),
+        (PrinterStatus.IDLE, "no print is running"),
+        (PrinterStatus.ERROR, "no print is running"),
+    ],
+)
+def test_a_pause_the_printer_takes_and_does_not_show_is_never_called_paused(reads, said) -> None:
+    printer = _Printer(reads)
+    out = server._pause_print_on(printer, "fake")
+    assert out["success"] is False
+    assert out["code"] == "PAUSE_NOT_SHOWN"
+    assert "Print paused" not in out["message"]
+    assert said in out["message"]
+    assert "keep_alive" not in out
+    assert not server._pause_keepalive.is_running(printer), "nothing is held for a pause Kiln has not seen"
+
+
+def test_a_pause_the_printer_shows_is_a_success_and_is_held() -> None:
+    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.PAUSED)
+    out = server._pause_print_on(printer, "fake")
+    assert out["success"] is True
+    assert out["message"] == "Print paused."
+    assert out["keep_alive"]["active"] is True
+
+
+def test_a_pause_not_shown_says_how_to_get_the_bed_held() -> None:
+    out = server._pause_print_on(_Printer(PrinterStatus.PRINTING), "fake")
+    assert "`pause_print` once more" in out["message"]
+
+
+# ---------------------------------------------------------------------------
+# Kiln's own cancel of a printer that stayed too hot
+# ---------------------------------------------------------------------------
+
+
+def _too_hot(session_id: str) -> PrinterHealthReport:
+    now = time.time()
+    return PrinterHealthReport(
+        printer_name="fake",
+        metrics=[
+            HealthMetric(
+                metric_name="hotend_temperature", current_value=290.0, expected_value=210.0, deviation=80.0,
+                is_warning=True, timestamp=now, severity=HealthSeverity.CRITICAL, unit="°C", detail="too hot",
+            ),
+        ],
+        overall_status=HealthSeverity.CRITICAL,
+        checked_at=now,
+        session_id=session_id,
+    )
+
+
+def _watched(printer: _Printer, monkeypatch) -> tuple[PrintHealthMonitor, MonitorSession]:
+    from kiln.print_health_monitor import _EmergencyTracker
+
+    registry = MagicMock()
+    registry.get.return_value = printer
+    monkeypatch.setattr("kiln.registry.get_printer_registry", lambda: registry)
+    monitor = PrintHealthMonitor()
+    session = MonitorSession(
+        session_id="hot", printer_name="fake", job_id="job", policy=MonitorPolicy(auto_cancel_on_emergency=True),
+    )
+    monitor._sessions["hot"] = session
+    monitor._emergency_state["hot"] = _EmergencyTracker()
+    monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=True)
+    return monitor, session
+
+
+def test_a_printer_that_stays_hot_and_prints_on_is_sent_the_cancel_again_at_each_check(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING)
+    monitor, session = _watched(printer, monkeypatch)
+    for _ in range(3):
+        monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 3
+    assert not any(issue.get("auto_cancel_triggered") for issue in session.issues)
+    said = [issue for issue in session.issues if issue.get("issue_type") == "auto_cancel_not_confirmed"]
+    assert len(said) == 1
+    assert "has not shown that the print stopped" in said[0]["detail"]
+    assert "power switch" in said[0]["detail"]
+    assert said[0]["tries"] == 3
+
+
+def test_a_printer_that_turns_the_cancel_down_while_too_hot_is_asked_again(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING, takes=False)
+    monitor, session = _watched(printer, monkeypatch)
+    for _ in range(2):
+        monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 2
+    assert not any(issue.get("auto_cancel_triggered") for issue in session.issues)
+
+
+def test_a_printer_that_shows_the_cancel_is_canceled_once(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.IDLE)
+    monitor, session = _watched(printer, monkeypatch)
+    for _ in range(3):
+        monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 1
+    assert any(issue.get("auto_cancel_triggered") for issue in session.issues)
+
+
+def test_a_cancel_shown_on_a_later_try_ends_the_trying(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING)
+    monitor, session = _watched(printer, monkeypatch)
+    monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    printer.after = [PrinterStatus.IDLE]
+    for _ in range(2):
+        monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 2
+    assert any(issue.get("auto_cancel_triggered") for issue in session.issues)
+
+
+def test_an_automatic_pause_the_printer_does_not_show_is_not_recorded_as_a_pause(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING)
+    registry = MagicMock()
+    registry.get.return_value = printer
+    monkeypatch.setattr("kiln.registry.get_printer_registry", lambda: registry)
+    monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)
+    monitor = PrintHealthMonitor()
+    session = MonitorSession(session_id="p", printer_name="fake", job_id="job", policy=MonitorPolicy())
+    monitor._sessions["p"] = session
+    monitor.report_issue("p", "health_critical", 1.0, detail="too hot")
+    issue = session.issues[-1]
+    assert printer.pauses == 1
+    assert not issue.get("auto_paused")
+    assert "still says it is printing" in issue.get("auto_pause_error", "")
+
+
+# ---------------------------------------------------------------------------
+# The terminal
+# ---------------------------------------------------------------------------
+
+
+def _typed(printer: _Printer, monkeypatch, *words: str):
+    from kiln.cli import main
+
+    monkeypatch.setattr(main, "_get_adapter_from_ctx", lambda ctx: printer)
+    return CliRunner().invoke(main.cli, list(words))
+
+
+@pytest.mark.parametrize(("word", "never"), [("cancel", "Print cancelled"), ("pause", "Print paused")])
+def test_the_terminal_never_says_done_for_a_command_the_printer_does_not_show(word, never, monkeypatch) -> None:
+    result = _typed(_Printer(PrinterStatus.PRINTING), monkeypatch, word, "--json")
+    said = json.loads(result.output)
+    assert result.exit_code == 2
+    assert said["status"] == "error"
+    assert said["data"]["success"] is False
+    assert never not in result.output
+
+
+@pytest.mark.parametrize(("word", "reads"), [("cancel", PrinterStatus.IDLE), ("pause", PrinterStatus.PAUSED)])
+def test_the_terminal_says_done_once_the_printer_shows_it(word, reads, monkeypatch) -> None:
+    result = _typed(_Printer(reads), monkeypatch, word, "--json")
+    assert result.exit_code == 0
+    assert json.loads(result.output)["status"] == "success"
+
+
+@pytest.mark.parametrize("word", ["cancel", "pause"])
+def test_the_terminal_ends_with_1_for_a_command_the_printer_turns_down(word, monkeypatch) -> None:
+    result = _typed(_Printer(PrinterStatus.PRINTING, takes=False), monkeypatch, word, "--json")
+    assert result.exit_code == 1
+    assert json.loads(result.output)["status"] == "error"
+
+
+def test_a_cancel_from_a_kiln_that_has_only_just_met_the_printer_keeps_its_note(monkeypatch) -> None:
+    """The first reading of a printing printer drops the note that an ending
+    was asked for; a cancel keeps it through its own readings."""
+    from kiln.auto_record_hook import cancel_intent_pending
+    from kiln.printers.base import outcome_printer_name
+
+    printer = _Printer(PrinterStatus.PRINTING)
+    result = _typed(printer, monkeypatch, "cancel", "--json")
+    assert result.exit_code == 2
+    assert cancel_intent_pending(outcome_printer_name(printer)), "a cancel that lands late is still a cancel"
+
+
+def test_a_cancel_from_a_kiln_that_has_only_just_met_the_printer_is_recorded_as_a_cancel(monkeypatch) -> None:
+    import kiln.auto_record_hook as hook
+
+    spent: list[bool] = []
+    spend = hook._HOOK_STATE.consume_cancel_intent
+    monkeypatch.setattr(
+        hook._HOOK_STATE, "consume_cancel_intent", lambda name: spent.append(spend(name)) or spent[-1],
+    )
+    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.PRINTING, PrinterStatus.IDLE)
+    result = _typed(printer, monkeypatch, "cancel", "--json")
+    assert result.exit_code == 0
+    assert spent == [True], "the ending this Kiln saw was one it had asked for"
+
+
+# ---------------------------------------------------------------------------
+# Every door
+# ---------------------------------------------------------------------------
+
+
+def test_no_door_cancels_or_pauses_a_printer_without_reading_it_after() -> None:
+    """Outside the printers' own code, a cancel or a pause goes through the
+    one place that reads the printer afterwards."""
+    direct: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        if path.parent.name == "printers":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("cancel_print", "pause_print")
+                and not (isinstance(node.func.value, ast.Name) and node.func.value.id in ("server", "_srv"))
+            ):
+                direct.append(f"{path.relative_to(SRC)}:{node.lineno} .{node.func.attr}()")
+    assert direct == []

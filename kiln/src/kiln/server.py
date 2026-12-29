@@ -13774,9 +13774,20 @@ def _cancel_print_on(
     # A cancel that keeps the heaters on is how a resume begins: where the
     # print had got to stays on record for it (kiln.print_progress).
     from kiln.print_progress import kept_through_cancel
+    from kiln.printers import shown
 
     with kept_through_cancel() if preserve_temperatures else contextlib.nullcontext():
-        result = adapter.cancel_print()
+        result = shown.cancel(adapter)
+
+    if shown.not_shown(result):
+        # The printer took the cancel and has not shown the print stopped.
+        # The print may still be running, so it stays watched and nothing
+        # that belongs to an ended print is done; the note that this ending
+        # was asked for stays, for a cancel that lands late.
+        _audit("cancel_print", f"sent, not shown on {target_name}: {result.message}")
+        out = result.to_dict()
+        out["printer_name"] = target_name
+        return out
 
     if not result.success:
         # The print did not end: the adapter says so (a firmware with no
@@ -14555,10 +14566,23 @@ def _pause_print_on(
             logger.debug("pause_print: state snapshot failed (%s); keep-alive disabled", exc)
             snapshot = None
 
-    result = adapter.pause_print()
+    from kiln.printers import shown
 
-    # A pause the printer turned down holds nothing: it is still printing.
+    result = shown.pause(adapter)
+
+    # A pause the printer turned down, or has not shown, holds nothing: it
+    # may still be printing.
     keep_temps = keep_temps and result.success
+    if shown.not_shown(result):
+        _audit("pause_print", f"sent, not shown on {target_name}: {result.message}")
+        out = result.to_dict()
+        out["printer_name"] = target_name
+        if _sets_temperatures(adapter):
+            out["message"] = (
+                f"{result.message} If it shows as paused then, call `pause_print` once more: Kiln holds the "
+                "bed's temperature only for a pause it has seen."
+            )
+        return out
 
     # Start (or refresh) the keep-alive daemon.  Idempotent: if a
     # thread is already running from a previous pause that wasn't

@@ -36,7 +36,6 @@ from kiln import no_printer as _no_printer
 from kiln import plain_words as _plain_words
 from kiln import run_program
 from kiln._pro_order_bridge import ServedRefusal as _ServedOrderRefusal
-from kiln.auto_record_hook import note_cancel_requested
 from kiln.cost_estimator import PRINTER_WATTS, USD_PER_KWH
 from kiln.print_start_verdict import resolve_print_start
 from kiln.printer_backends import (
@@ -4367,16 +4366,23 @@ def print_cmd(
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.pass_context
 def cancel(ctx: click.Context, json_mode: bool) -> None:
-    """Cancel the current print job."""
+    """Cancel the current print job.
+
+    Ends with 0 once the printer shows the print stopped, 1 when the printer
+    turned the cancel down, and 2 when it took the cancel and has not shown it.
+    """
     try:
         adapter = _get_adapter_from_ctx(ctx)
         # This process sends the stop and exits; the ending is seen by
         # whatever is watching the printer, usually the running server. The
         # intent has to be durable to survive that gap, and note_cancel_
         # requested is what makes it so -- so this reads like the others.
-        note_cancel_requested(adapter)
-        result = adapter.cancel_print()
+        from kiln.printers import shown
+
+        result = shown.cancel(adapter)
         click.echo(format_action("cancel", result.to_dict(), json_mode=json_mode))
+        if not result.success:
+            sys.exit(2 if shown.not_shown(result) else 1)
     except click.ClickException:
         raise
     except PrinterError as exc:
@@ -4452,11 +4458,19 @@ def calibrate(ctx: click.Context, json_mode: bool, options: tuple[str, ...]) -> 
 @click.option("--json", "json_mode", is_flag=True, help="Output JSON.")
 @click.pass_context
 def pause(ctx: click.Context, json_mode: bool) -> None:
-    """Pause the current print job."""
+    """Pause the current print job.
+
+    Ends with 0 once the printer shows the print paused, 1 when the printer
+    turned the pause down, and 2 when it took the pause and has not shown it.
+    """
     try:
         adapter = _get_adapter_from_ctx(ctx)
-        result = adapter.pause_print()
+        from kiln.printers import shown
+
+        result = shown.pause(adapter)
         click.echo(format_action("pause", result.to_dict(), json_mode=json_mode))
+        if not result.success:
+            sys.exit(2 if shown.not_shown(result) else 1)
     except click.ClickException:
         raise
     except PrinterError as exc:
