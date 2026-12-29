@@ -735,8 +735,10 @@ def _no_print_report_is_owed_from_another_test():
 
     def forget():
         for name in ("kiln.report_clock", "kiln.notices_said"):
-            if name in sys.modules:
-                sys.modules[name]._reset_for_tests()
+            # One a thread left by an earlier test is still importing holds nothing to forget.
+            reset = getattr(sys.modules.get(name), "_reset_for_tests", None)
+            if reset is not None:
+                reset()
 
     forget()
     yield

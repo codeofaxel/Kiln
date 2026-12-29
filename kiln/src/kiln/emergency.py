@@ -205,18 +205,20 @@ def stop_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
 
     until = min(time.monotonic() + _STOP_SHOWS_S, before)
     said = "it has not answered since"
-    looked = False
+    looked = heard = False
     while (left := until - time.monotonic()) > 0:
         if looked and left < _STOP_SHOWS_EVERY_S / 2:
             break  # too little time left for a reading: the last one stands
         looked = True
         try:
-            # A reading gets a second at least, so one begun near the end is not cut short and read as silence.
-            state = _answer_within(max(left, min(1.0, before - time.monotonic())), look)
+            state = _answer_within(left, look)
         except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has confirmed nothing
             logger.debug("printer not read after a stop: %s", exc)
-            said = "it has not answered since"
+            cut_short = heard and left < 1.0 and getattr(exc, "code", None) == "STOP_NOT_CONFIRMED"
+            if not cut_short:  # a reading the end of the wait cut short is no silence: what it last said stands
+                said = "it has not answered since"
         else:
+            heard = True
             status = getattr(state, "state", None)
             unread = not isinstance(status, PrinterStatus) or status in _SAYS_NOTHING
             if unread or (getattr(state, "cause", None) and not nothing_behind(state)):
