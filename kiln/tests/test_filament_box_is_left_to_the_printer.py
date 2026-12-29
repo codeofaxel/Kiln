@@ -244,12 +244,34 @@ class TestAPrinterWithNoBox:
         assert answer["success"] is True and answer["outcome"] == "accepted"
         assert printer.told == WITH_NO_BOX[tool]
 
+
+#: Units Kiln does not run: what the printer reports, what the answer names, and what is another unit's.
+UNITS = {
+    "Happy Hare": (
+        {"mmu": {"num_gates": 4, "gate_status": [1, 1, 1, 1]}, "mmu_machine": {}},
+        ("Happy Hare", "MMU_LOAD", "MMU_UNLOAD"), ("TOOL_LOAD", "TOOL_UNLOAD"),
+    ),
+    "AFC": (
+        {"AFC": {"lanes": {"lane1": {"map": "T0", "load": True}}}},
+        ("AFC", "`TOOL_LOAD LANE=lane1`", "`TOOL_UNLOAD`", "Nothing was heated or moved."), ("MMU", "Happy"),
+    ),
+    "a QIDI Box": (
+        {"box_stepper slot0": {}, "box_stepper slot1": {}},
+        ("QIDI Box", "the printer's own screen", "Nothing was heated or moved."), ("MMU", "Happy", "TOOL_", "console"),
+    ),
+}
+
+
+class TestAnotherUnit:
     @pytest.mark.parametrize("saved_as", ["creality", "moonraker"])
-    def test_another_makers_unit_on_it_still_answers_for_itself(self, turned_on, ask, saved_as):
-        unit = {"mmu": {"num_gates": 4, "gate_status": [1, 1, 1, 1]}, "mmu_machine": {}}
-        printer = turned_on(None, also=unit)
-        said = ask("load_filament", printer, model="k1_max", saved_as=saved_as, temperature=210)["error"]["message"]
-        assert said.startswith("Happy Hare MMU owns the filament path") and "MMU_LOAD" in said
+    @pytest.mark.parametrize("tool", ["load_filament", "unload_filament"])
+    @pytest.mark.parametrize("unit", UNITS)
+    def test_each_is_told_the_step_that_works_on_it(self, turned_on, ask, unit, tool, saved_as):
+        reports, named, anothers = UNITS[unit]
+        printer = turned_on(None, also=reports)
+        said = ask(tool, printer, model="k1_max", saved_as=saved_as, temperature=210)["error"]["message"]
+        assert all(words in said for words in named), said
+        assert not any(words in said for words in anothers), said
         assert printer.told == []
 
 

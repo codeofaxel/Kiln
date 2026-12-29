@@ -2050,7 +2050,13 @@ class MoonrakerAdapter(PrinterAdapter):
 
     def _refuse_if_multi_material(self, action: str) -> None:
         """Refuse when a unit owns the filament path, or when Kiln cannot tell."""
-        from kiln.multi_material import KIND_TOOL_CHANGER, KIND_UNKNOWN, multi_material_status
+        from kiln.multi_material import (
+            KIND_AFC,
+            KIND_QIDI_BOX,
+            KIND_TOOL_CHANGER,
+            KIND_UNKNOWN,
+            multi_material_status,
+        )
 
         status = multi_material_status(self)
         if status.kind == KIND_TOOL_CHANGER:
@@ -2062,6 +2068,17 @@ class MoonrakerAdapter(PrinterAdapter):
                     f"Use the printer's screen to {action} filament."
                 )
             return
+        if status.kind == KIND_QIDI_BOX:
+            raise FilamentHandlingUnsupported(
+                f"Kiln did not {action} filament: this printer feeds and cuts its filament itself, through its "
+                f"QIDI Box. Nothing was heated or moved. Use the printer's own screen to {action} filament."
+            )
+        if status.kind == KIND_AFC:
+            raise FilamentHandlingUnsupported(
+                f"AFC owns the filament path on this printer, so Kiln did not {action} filament: turning the "
+                "extruder from here would fight it. Nothing was heated or moved. Use AFC's own commands from the "
+                "printer's console: `TOOL_LOAD LANE=lane1`, with your lane's name, or `TOOL_UNLOAD`."
+            )
         if status.detected:
             raise FilamentHandlingUnsupported(
                 f"{status.label} owns the filament path on this printer, so an "
