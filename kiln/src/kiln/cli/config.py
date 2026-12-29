@@ -478,6 +478,22 @@ def load_printer_config(
     return saved_printer_config(printer_name, config_path=config_path)
 
 
+def _the_one_that_was_default(printer_name: str | None, printers: dict[str, Any], path: Path) -> str | None:
+    """*printer_name*, or, for the word a printer was once saved under, the
+    name Kiln gave that printer since.  No other printer answers to the word."""
+    from kiln.registry import ACTIVE_ALIAS
+
+    if not printer_name or printer_name in printers or printer_name.strip().lower() != ACTIVE_ALIAS:
+        return printer_name
+    try:
+        from kiln.saved_as_default import now_named
+
+        given = now_named(path)
+    except Exception:  # noqa: BLE001 -- unread, the word names nobody, as before
+        return printer_name
+    return given if given in printers else printer_name
+
+
 def saved_printer_config(printer_name: str | None = None, *, config_path: Path | None = None) -> dict[str, Any]:
     """:func:`load_printer_config` read from the config file alone, for a
     door that means the printer saved under *printer_name* and not the one
@@ -494,6 +510,7 @@ def saved_printer_config(printer_name: str | None = None, *, config_path: Path |
     if not isinstance(settings, dict):
         settings = {}
 
+    printer_name = _the_one_that_was_default(printer_name, printers, path)
     name = _resolve_printer_name(printer_name, raw, printers)
 
     cfg = dict(printers[name])
