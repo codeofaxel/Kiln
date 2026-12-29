@@ -1,19 +1,9 @@
 """A cancel or a pause is a success only once the printer shows it.
 
-:func:`cancel_print` and :func:`pause_print` send the command and then read the printer.
-The answer is the printer's own only when its reading agrees: a printer that
-took the command and goes on saying it prints, or that cannot be read, gets
-an answer that says so (``success=False``, :data:`CODE_CANCEL_NOT_SHOWN` or
-:data:`CODE_PAUSE_NOT_SHOWN`), never "Print cancelled." or "Print paused.".
-
-The readings are looks only (:func:`kiln.printers.base.looking_only`):
-they change no record of the print.
-
-Every door that cancels or pauses a print calls these two, never the
-adapter's own methods of the same names
-(``tests/test_a_cancel_or_pause_is_said_only_once_shown.py`` reads the
-callers from the source).
-"""
+:func:`cancel_print` and :func:`pause_print` send the command, then read the
+printer: one that took it and does not show it gets ``success=False`` with
+:data:`CODE_CANCEL_NOT_SHOWN` or :data:`CODE_PAUSE_NOT_SHOWN`.  Every door
+calls these two, and their readings change no record of the print."""
 
 from __future__ import annotations
 
@@ -88,12 +78,9 @@ def _reading(adapter: Any, left: float) -> Any:
 
 def cancel_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     """Why a printer that took a cancel is not known to have stopped its
-    print, for a person, or ``None`` as soon as it reads as no longer
-    printing.
+    print, for a person, or ``None`` as soon as it reads as no longer printing.
 
-    Read for at most :data:`CANCEL_SHOWS_S`, and never past *before* on the
-    monotonic clock.
-    """
+    Read for at most :data:`CANCEL_SHOWS_S`, never past *before* (monotonic)."""
     until = min(time.monotonic() + CANCEL_SHOWS_S, before)
     said = _NOT_ANSWERED
     looked = False
@@ -123,10 +110,8 @@ def pause_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     """Why a printer that took a pause is not known to have paused, for a
     person, or ``None`` as soon as it reads as paused.
 
-    Read for at most :data:`PAUSE_SHOWS_S`, and never past *before* on the
-    monotonic clock.  A printer that twice in a row says no print is running
-    is not read further.
-    """
+    Read for at most :data:`PAUSE_SHOWS_S`, never past *before* (monotonic).
+    One that twice in a row says no print is running is not read further."""
     until = min(time.monotonic() + PAUSE_SHOWS_S, before)
     said = _NOT_ANSWERED
     no_print = 0
@@ -161,8 +146,7 @@ def cancel_print(adapter: Any) -> PrintResult:
     the print stopped, and an answer that says it does not otherwise.
 
     The ending is noted as asked for just before the command, as every
-    deliberate stop does.  Raises what the adapter's own cancel raises.
-    """
+    deliberate stop does.  Raises what the adapter's own cancel raises."""
     from kiln.auto_record_hook import note_cancel_requested
 
     note_cancel_requested(adapter)
@@ -179,8 +163,7 @@ def pause_print(adapter: Any) -> PrintResult:
     """Pause the print on *adapter*: the printer's own answer once it shows
     the print paused, and an answer that says it does not otherwise.
 
-    Raises what the adapter's own pause raises.
-    """
+    Raises what the adapter's own pause raises."""
     result = adapter.pause_print()
     if getattr(result, "success", True) is False:
         return result
