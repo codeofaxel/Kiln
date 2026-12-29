@@ -68,12 +68,6 @@ def may_still_print(result: Any) -> bool:
 def _reading(adapter: Any, left: float) -> PrinterStatus | None:
     """What the printer is doing now, a fault code beside it or not; ``None``
     when it could not be read in *left* seconds."""
-    return look(adapter, left)[0]
-
-
-def look(adapter: Any, left: float) -> tuple[PrinterStatus | None, Any]:
-    """What the printer is doing now and the reading that says so, as a look
-    that changes no record; ``(None, None)`` when unread in *left* seconds."""
     from kiln.emergency import _answer_within
     from kiln.printers.base import confirmed_state_of, looking_only, nothing_behind
     from kiln.printers.engagement import internal_read
@@ -85,16 +79,21 @@ def look(adapter: Any, left: float) -> tuple[PrinterStatus | None, Any]:
     try:
         state = _answer_within(left, read)
         if getattr(state, "cause", None) and not nothing_behind(state):
-            return None, None
+            return None
         status = confirmed_state_of(state)
     except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has shown nothing
         logger.debug("printer not read after a command: %s", exc)
-        return None, None
-    return (status, state) if isinstance(status, PrinterStatus) else (None, None)
+        return None
+    return status if isinstance(status, PrinterStatus) else None
 
 
 #: Readings that say no print is running, for a watch that waits on a late pause.
 NO_PRINT = _NO_PRINT
+
+
+def reading(adapter: Any, seconds: float) -> PrinterStatus | None:
+    """What the printer is doing now, as a look that changes no record; ``None`` when unread."""
+    return _reading(adapter, seconds)
 
 
 def _looks(adapter: Any, seconds: float, before: float) -> Iterator[PrinterStatus | None]:
