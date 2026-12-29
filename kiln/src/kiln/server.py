@@ -14574,8 +14574,8 @@ def _pause_print_on(
         wanted_heat = snapshot is not None and (snapshot["tool"] > 0 or snapshot["bed"] > 0)
         if wanted_heat and shown.may_still_print(result):
             out["message"] = (
-                f"{result.message} If it shows as paused then, ask Kiln to pause it once more: Kiln keeps "
-                "the bed warm only for a pause it has seen."
+                f"{result.message} Kiln keeps the bed warm only for a pause it has seen. If the printer pauses "
+                "later, its bed may cool on a long pause: resume the print soon, or ask Kiln to pause it once more."
             )
         return out
 
