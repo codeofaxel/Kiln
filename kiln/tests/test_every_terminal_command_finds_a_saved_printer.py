@@ -128,11 +128,12 @@ def test_a_printer_that_does_not_say_it_is_printing_is_told_no_more_than_one_tha
     file.write_text("G28\nM104 S200\nM140 S60\nG1 X10 Y10 Z0.2 E1 F1200\n", encoding="utf-8")
     typed = [*command.split(), *(str(file) if word == "FILE" else word for word in TYPED[command])]
     told: dict[str, set[str]] = {}
-    for printer.doing in ("printing", UNSAID, FAILED, UNANSWERED):
+    for doing in ("printing", UNSAID, FAILED, UNANSWERED):
+        printer.doing = doing  # a cancel or a pause it takes changes what it is doing
         printer.told.clear()
         monkeypatch.setattr("kiln.emergency._coordinator", None)
         CliRunner().invoke(cli, typed)
-        told[printer.doing] = {re.sub(r"%3B\+kiln\+\w+|[0-9a-f]{32}", "", said) for said in printer.told}
+        told[doing] = {re.sub(r"%3B\+kiln\+\w+|[0-9a-f]{32}", "", said) for said in printer.told}
     if command != "resume":  # a printer that is printing stays as it is
         assert told[UNSAID] | told[FAILED] | told[UNANSWERED] <= told["printing"]
 

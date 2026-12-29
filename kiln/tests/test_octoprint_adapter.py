@@ -156,6 +156,14 @@ class TestMapFlagsToStatus:
     def test_pausing(self):
         assert _map_flags_to_status({"pausing": True, "operational": True}) == PrinterStatus.PAUSED
 
+    def test_pausing_with_the_printing_flag_still_up(self):
+        flags = {"pausing": True, "printing": True, "operational": True}
+        assert _map_flags_to_status(flags) == PrinterStatus.PAUSED
+
+    def test_cancelling_with_the_printing_flag_still_up(self):
+        flags = {"cancelling": True, "printing": True, "operational": True}
+        assert _map_flags_to_status(flags) == PrinterStatus.CANCELLING
+
     def test_error(self):
         assert _map_flags_to_status({"error": True}) == PrinterStatus.ERROR
 

@@ -21,6 +21,7 @@ RUNNING = {"PRINTING", "PAUSED"}
 
 BOTH_IN_ONE_LIST = {
     "cli/main.py::print_cmd": "before a print starts: a printer in error and one out of reach both can't take it",
+    "emergency.py::stop_not_shown": "after an emergency stop: the printer's own word for switched off; one out of reach comes with why and shows no stop",
     "printers/duet.py::DuetAdapter.cancel_print": "the board answered, with its own word for switched off; no answer raises",
     "printers/duet.py::DuetAdapter._wait_for_paused": "the board answered, with its own word for switched off; no answer raises",
 }

@@ -202,11 +202,17 @@ def test_a_cancel_the_printer_takes_and_does_not_show_is_never_called_cancelled(
     assert out["message"].startswith("Kiln sent the cancel, but ")
 
 
-@pytest.mark.parametrize("reads", [PrinterStatus.IDLE, PrinterStatus.ERROR, PrinterStatus.CANCELLING])
+@pytest.mark.parametrize("reads", [PrinterStatus.IDLE, PrinterStatus.ERROR])
 def test_a_cancel_the_printer_shows_is_a_success(reads) -> None:
     out = server._cancel_print_on(_Printer(reads), "fake")
     assert out["success"] is True
     assert out["message"] == "Print cancelled."
+
+
+def test_a_printer_still_carrying_a_cancel_out_is_said_to_be_canceling() -> None:
+    out = server._cancel_print_on(_Printer(PrinterStatus.CANCELLING), "fake")
+    assert out["success"] is True
+    assert out["message"] == "The printer is canceling the print. It stops once it has finished what it is doing."
 
 
 def test_a_printer_slow_to_show_a_cancel_is_waited_for() -> None:

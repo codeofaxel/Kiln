@@ -56,6 +56,7 @@ from kiln.printers.base import (
     PrinterError,
     PrinterStatus,
     emergency_stopped,
+    ending_the_printer_said,
     outcome_printer_name,
 )
 from kiln.printers.job_identity import DIFFERENT, OUT_OF_SIGHT_S, SeenAs
@@ -421,7 +422,7 @@ def _cut_short(adapter: Any, state: Any) -> bool:
     printer that never says an emergency stop ended it (a Bambu)."""
     return (
         takes_presets(adapter) and _word(state) in _ENDED
-        and getattr(state, "last_job_result", None) is not JobResult.COMPLETED
+        and ending_the_printer_said(state, None) != JobResult.COMPLETED.value
     )
 
 
@@ -431,7 +432,7 @@ def _kept_from(adapter: Any, since: float, state: Any) -> str | None:
     not, by this process after *since* or by any Kiln process that has one on
     record, or its reading shows one halted it.  ``None`` when it may be."""
     from kiln.emergency import StopReading, get_emergency_coordinator
-    from kiln.emergency_start import start_refusal
+    from kiln.emergency_start import start_refusal as _stopped
 
     coordinator = get_emergency_coordinator()
     try:
@@ -440,7 +441,7 @@ def _kept_from(adapter: Any, since: float, state: Any) -> str | None:
         on_record = StopReading.UNREADABLE
     sent = getattr(adapter, "_emergency_sent_at", None)
     stopped = (isinstance(sent, float) and sent > since) or emergency_stopped(state) or on_record is StopReading.STOPPED
-    if stopped or start_refusal(adapter) is not None:
+    if stopped or _stopped(adapter) is not None:
         return "the printer was stopped with the emergency stop, so Kiln sends it nothing"
     no_record = on_record is StopReading.UNREADABLE or not getattr(coordinator, "_persist_enabled", True)
     if _cut_short(adapter, state) and no_record:
@@ -784,11 +785,11 @@ def ready(
     well formed, a printer whose emergency stop has not been cleared, one that
     is not printing now, a print that is at its end and one no schedule can
     pace (:func:`on_its_layer`)."""
-    from kiln.emergency_start import start_refusal
+    from kiln.emergency_start import start_refusal as _stopped
 
     segments = parse_segments(schedule)
     adapter = resolve()
-    if start_refusal(adapter) is not None:
+    if _stopped(adapter) is not None:
         raise ScheduleRefused(
             "The printer was stopped with the emergency stop and the stop has not been cleared, so Kiln sends it no "
             "speed. Check the printer, clear the stop with `clear_emergency_stop`, then ask again."

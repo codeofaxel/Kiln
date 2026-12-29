@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 from kiln.printers.base import CodedPrintResult, PrinterStatus, PrintResult
@@ -48,6 +49,8 @@ _NO_PRINT: frozenset[PrinterStatus] = frozenset(
 _NOT_ANSWERED = "the printer has not answered since"
 #: How a "not shown" answer ends when the print may still be running.
 CHECK_AGAIN = "Check the printer again in a moment. If it is still printing then, {do} the print on the printer's own screen or web page."
+#: What a cancel says of a printer that is still carrying it out.
+CANCELING = "The printer is canceling the print. It stops once it has finished what it is doing."
 #: The longest one reading is waited for when no time is left for more.
 _ONE_LOOK_S: float = 2.0
 
@@ -101,6 +104,11 @@ def cancel_not_shown(adapter: Any, before: float = float("inf"), within: float |
     for a person, or ``None`` as soon as it reads as no longer printing.
 
     Read for *within* seconds (:data:`CANCEL_SHOWS_S` unless given)."""
+    return _cancel_read(adapter, before, within)[0]
+
+
+def _cancel_read(adapter: Any, before: float, within: float | None) -> tuple[str | None, PrinterStatus | None]:
+    """:func:`cancel_not_shown`'s answer, and the reading that showed the cancel."""
     said = _NOT_ANSWERED
     for status in _looks(adapter, CANCEL_SHOWS_S if within is None else within, before):
         if status is None or status in _SAYS_NOTHING:
@@ -110,10 +118,10 @@ def cancel_not_shown(adapter: Any, before: float = float("inf"), within: float |
         elif status is PrinterStatus.PAUSED:
             said = "the printer still says its print is paused, not canceled"
         elif status in _NO_PRINT:
-            return None
+            return None, status
         else:
             said = "the printer does not say whether it stopped"
-    return f"Kiln sent the cancel, but {said}. {CHECK_AGAIN.format(do='cancel')}"
+    return f"Kiln sent the cancel, but {said}. {CHECK_AGAIN.format(do='cancel')}", None
 
 
 def pause_not_shown(adapter: Any, before: float = float("inf"), within: float | None = None) -> str | None:
@@ -164,10 +172,12 @@ def cancel_print(adapter: Any, *, note: bool = True, within: float | None = None
     result = adapter.cancel_print()
     if getattr(result, "success", True) is False:
         return result
-    why = cancel_not_shown(adapter, within=within)
+    why, read_as = _cancel_read(adapter, float("inf"), within)
     if why is None:
         if not note:
             note_asked_for(adapter)  # it stopped for a cancel sent again: an ending that was asked for
+        if read_as is PrinterStatus.CANCELLING and isinstance(result, PrintResult):
+            return replace(result, message=CANCELING)
         return result
     return CodedPrintResult(success=False, message=why, code=CODE_CANCEL_NOT_SHOWN)
 
