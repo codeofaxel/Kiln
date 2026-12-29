@@ -135,7 +135,8 @@ def discover_printers(
     """Run discovery using all available methods.
 
     Args:
-        timeout: Maximum time in seconds for the entire discovery.
+        timeout: Seconds each search gets.  The pass over every address
+            gets at least 12, and ends sooner when it has checked them all.
         subnet: Optional subnet to scan (e.g. "192.168.1"). If None,
             auto-detects from the default network interface.
         methods: List of methods to use.  Default: every one of
@@ -188,7 +189,7 @@ def discover_printers(
     # and the results are merged.
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(methods))) as executor:
         future_to_method = {executor.submit(_run_method, m): m for m in methods}
-        done, _ = concurrent.futures.wait(future_to_method, timeout=timeout + 5)
+        done, _ = concurrent.futures.wait(future_to_method, timeout=_pass_seconds(timeout) + 5)
         for future in done:
             try:
                 all_printers.extend(future.result())
@@ -199,6 +200,17 @@ def discover_printers(
     deduped = _deduplicate(all_printers)
     _annotate_trust(deduped)
     return deduped
+
+
+#: How long an address that accepted a connection has to answer.
+_ANSWER_TIMEOUT_S = 2.0
+#: The least time the pass over every address gets, in seconds.
+_PASS_FLOOR_S = 12.0
+
+
+def _pass_seconds(timeout: float) -> float:
+    """How long the pass over every address may take."""
+    return max(timeout, _PASS_FLOOR_S)
 
 
 #: Every search, in the order a report lists them.
@@ -243,6 +255,58 @@ def nothing_found(report: list[dict[str, Any]]) -> dict[str, Any]:
     return {"message": message, "searched": [str(row["said"]) for row in rows if row.get("said")], "next": ADD_BY_ADDRESS}
 
 
+def _identified(
+    host: str, port: int, printer_type: str, expected_key: str | None, resp: requests.Response, method: str
+) -> DiscoveredPrinter | None:
+    """The printer *resp* says is at this address, or ``None``."""
+    name = version = ""
+    if resp.status_code == 200:
+        data = resp.json()
+        if printer_type == "moonraker" and isinstance(data, dict) and isinstance(data.get("result"), dict):
+            data = data["result"]
+        if not isinstance(data, dict) or expected_key not in data:
+            return None
+        name = data.get("text", data.get("hostname", ""))
+        if printer_type == "octoprint":
+            version = data.get("server", "")
+        elif printer_type == "moonraker":
+            name = name or _klipper_hostname(host, port)
+            version = data.get("klippy_state", "")
+        elif printer_type == "prusalink":
+            name = data.get("printer", {}).get("state", "PrusaLink")
+        elif printer_type == "duet":
+            # rr_connect reports the controller model, which is the
+            # only human-readable identity the board offers here.
+            name = data.get("boardType", "Duet")
+    elif resp.status_code == 401 and printer_type == "prusalink":
+        name = "PrusaLink"  # Prusa Link requires auth: a 401 still means it is there
+    else:
+        return None
+    return DiscoveredPrinter(
+        host=host,
+        port=port,
+        printer_type=printer_type,
+        name=str(name),
+        version=str(version),
+        api_available=True,
+        discovery_method=method,
+    )
+
+
+def _klipper_hostname(host: str, port: int) -> str:
+    """The name a Klipper printer gives itself, or ``""``."""
+    try:
+        result = requests.get(f"http://{host}:{port}/printer/info", timeout=_ANSWER_TIMEOUT_S).json().get("result")
+        return str(result.get("hostname") or "") if isinstance(result, dict) else ""
+    except (requests.RequestException, ValueError, AttributeError, OSError):
+        return ""
+
+
+def _already_found(printer_type: str, found: list[DiscoveredPrinter]) -> bool:
+    """Whether this is the same Klipper printer answering on a second port."""
+    return printer_type == "moonraker" and any(p.printer_type == "moonraker" for p in found)
+
+
 def probe_host(host: str, timeout: float = 3.0) -> list[DiscoveredPrinter]:
     """Probe a specific host for known printer services.
 
@@ -273,50 +337,14 @@ def probe_host(host: str, timeout: float = 3.0) -> list[DiscoveredPrinter]:
                 pass
             continue
 
+        if _already_found(printer_type, results):
+            continue
         url = f"http://{host}:{port}{path}"
         try:
             resp = requests.get(url, timeout=timeout)
-            if resp.status_code == 200:
-                data = resp.json()
-                if expected_key in data:
-                    name = data.get("text", data.get("hostname", ""))
-                    version = ""
-                    if printer_type == "octoprint":
-                        version = data.get("server", "")
-                    elif printer_type == "moonraker":
-                        version = data.get("klippy_state", "")
-                    elif printer_type == "prusalink":
-                        printer_data = data.get("printer", {})
-                        name = printer_data.get("state", "PrusaLink")
-                        version = ""
-                    elif printer_type == "duet":
-                        # rr_connect reports the controller model, which is the
-                        # only human-readable identity the board offers here.
-                        name = data.get("boardType", "Duet")
-
-                    results.append(
-                        DiscoveredPrinter(
-                            host=host,
-                            port=port,
-                            printer_type=printer_type,
-                            name=str(name),
-                            version=str(version),
-                            api_available=True,
-                            discovery_method="manual",
-                        )
-                    )
-            elif resp.status_code == 401 and printer_type == "prusalink":
-                # Prusa Link requires auth — 401 still means it's there
-                results.append(
-                    DiscoveredPrinter(
-                        host=host,
-                        port=port,
-                        printer_type=printer_type,
-                        name="PrusaLink",
-                        api_available=True,
-                        discovery_method="manual",
-                    )
-                )
+            printer = _identified(host, port, printer_type, expected_key, resp, "manual")
+            if printer is not None:
+                results.append(printer)
         except (requests.ConnectionError, requests.Timeout, requests.JSONDecodeError, OSError):
             pass
 
@@ -554,64 +582,32 @@ def _try_http_probe(
     """Probe common printer ports on the local subnet.
 
     Scans hosts 1-254 in the given subnet using a thread pool for
-    concurrent probing.
+    concurrent probing.  The pass gets :func:`_pass_seconds` and ends there.
     """
     results: list[DiscoveredPrinter] = []
-    per_host_timeout = min(timeout / 10, 2.0)  # keep individual probes short
+    window = _pass_seconds(timeout)
+    # Short enough that a pass over silent addresses fits the window.
+    connect_timeout = min(window / 32, 1.0)
 
     def _probe_single(host_num: int) -> list[DiscoveredPrinter]:
         host = f"{subnet}.{host_num}"
         found: list[DiscoveredPrinter] = []
+        silent: set[int] = set()
 
         for port, path, expected_key, printer_type in _PROBE_TARGETS:
-            if path is None:
-                continue  # skip non-HTTP probes in subnet scan
+            if path is None or port in silent or _already_found(printer_type, found):
+                continue
 
             url = f"http://{host}:{port}{path}"
             try:
-                resp = requests.get(url, timeout=per_host_timeout)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    if expected_key in data:
-                        name = data.get("text", data.get("hostname", ""))
-                        version = ""
-                        if printer_type == "octoprint":
-                            version = data.get("server", "")
-                        elif printer_type == "moonraker":
-                            version = data.get("klippy_state", "")
-                        elif printer_type == "prusalink":
-                            printer_data = data.get("printer", {})
-                            name = printer_data.get("state", "PrusaLink")
-                            version = ""
-                        elif printer_type == "duet":
-                            name = data.get("boardType", "Duet")
-
-                        found.append(
-                            DiscoveredPrinter(
-                                host=host,
-                                port=port,
-                                printer_type=printer_type,
-                                name=str(name),
-                                version=str(version),
-                                api_available=True,
-                                discovery_method="http_probe",
-                            )
-                        )
-                elif resp.status_code == 401 and printer_type == "prusalink":
-                    # Prusa Link requires auth — 401 still means it's there
-                    found.append(
-                        DiscoveredPrinter(
-                            host=host,
-                            port=port,
-                            printer_type=printer_type,
-                            name="PrusaLink",
-                            api_available=True,
-                            discovery_method="http_probe",
-                        )
-                    )
+                resp = requests.get(url, timeout=(connect_timeout, _ANSWER_TIMEOUT_S))
+                printer = _identified(host, port, printer_type, expected_key, resp, "http_probe")
+                if printer is not None:
+                    found.append(printer)
+            except requests.Timeout:
+                silent.add(port)
             except (
                 requests.ConnectionError,
-                requests.Timeout,
                 requests.JSONDecodeError,
                 OSError,
             ):
@@ -619,15 +615,17 @@ def _try_http_probe(
 
         return found
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=50) as executor:
-        futures = {executor.submit(_probe_single, i): i for i in range(1, 255)}
-        done, _ = concurrent.futures.wait(futures, timeout=timeout, return_when=concurrent.futures.ALL_COMPLETED)
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=50)
+    try:
+        futures = [executor.submit(_probe_single, i) for i in range(1, 255)]
+        done, _pending = concurrent.futures.wait(futures, timeout=window)
         for future in done:
             try:
-                found = future.result(timeout=0)
-                results.extend(found)
-            except Exception as exc:
+                results.extend(future.result(timeout=0))
+            except Exception as exc:  # noqa: BLE001 -- one address never fails the pass
                 logger.debug("Failed to get result from discovery probe future: %s", exc)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     _tell(
         report, "http_probe", ran=True, found=len(results),

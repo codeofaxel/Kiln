@@ -153,7 +153,7 @@ class TestProbeHost:
         responses.add(
             responses.GET,
             "http://10.0.0.50:7125/server/info",
-            json={"klippy_state": "ready", "hostname": "voron"},
+            json={"result": {"klippy_state": "ready"}},
             status=200,
         )
         results = probe_host("10.0.0.50", timeout=1.0)
@@ -401,7 +401,7 @@ class TestTryHttpProbe:
         responses.add(
             responses.GET,
             "http://10.0.0.10:7125/server/info",
-            json={"klippy_state": "ready", "hostname": "klipper-box"},
+            json={"result": {"klippy_state": "ready"}},
             status=200,
         )
         results = _try_http_probe("10.0.0", timeout=10.0)
@@ -449,7 +449,7 @@ class TestTryHttpProbe:
         responses.add(
             responses.GET,
             "http://192.168.1.20:7125/server/info",
-            json={"klippy_state": "ready"},
+            json={"result": {"klippy_state": "ready"}},
             status=200,
         )
         results = _try_http_probe("192.168.1", timeout=10.0)
