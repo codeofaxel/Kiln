@@ -23,7 +23,7 @@ from kiln.print_watchdog import (
     REACHED_MARGIN_C,
     new_heater_watch,
 )
-from kiln.printers.base import nothing_behind
+from kiln.printers.base import PrinterStatus, nothing_behind
 from kiln.printers.progress_motion import ProgressClock, ProgressSample, in_own_start_up, sample_from
 
 logger = logging.getLogger(__name__)
@@ -1153,7 +1153,7 @@ class PrintHealthMonitor:
 
             with internal_read():
                 state = adapter.get_state()
-            already_paused = bool(getattr(state, "is_paused", False))
+            already_paused = getattr(state, "state", None) is PrinterStatus.PAUSED
         except Exception as exc:
             already_paused = False
             logger.debug(

@@ -363,9 +363,8 @@ class TestAutoPauseHonoring:
     def _make_adapter(self, *, is_paused: bool = False):
         """A printer that shows a pause once it took one."""
         adapter = MagicMock()
-        before = MagicMock()
-        before.is_paused = is_paused
         paused = PrinterState(connected=True, state=PrinterStatus.PAUSED)
+        before = paused if is_paused else PrinterState(connected=True, state=PrinterStatus.PRINTING)
         adapter.get_state.side_effect = lambda: paused if adapter.pause_print.called else before
         return adapter
 
