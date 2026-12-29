@@ -25,6 +25,7 @@ from click.testing import CliRunner
 from kiln import server
 from kiln.cli.main import cli
 from kiln.plugin_loader import register_all_plugins
+from kiln.printers.base import PrinterError
 from kiln.printers.creality import CrealityAdapter
 from kiln.printers.moonraker import MoonrakerAdapter
 
@@ -238,6 +239,37 @@ class TestAPrinterThatDoesNotSay:
         printer = turned_on(SPOOLS_IN_IT)
         printer.unread = "/printer/objects/list"
         assert ask(tool, printer, saved_as=saved_as, temperature=210)["success"] is False and printer.told == []
+
+
+    @pytest.mark.parametrize("tool", TOOLS)
+    @pytest.mark.parametrize("saved_as", ["creality", "moonraker"])
+    def test_nor_is_a_printer_just_switched_on(self, turned_on, ask, tool, saved_as):
+        """Ready for work before it has found the box on it, it reports none."""
+        started = {"extruder": "extruder", "homed_axes": "", "estimated_print_time": 35.0}
+        printer = turned_on(NO_BOX_ON_IT, also={"toolhead": started})
+        answer = ask(tool, printer, saved_as=saved_as, temperature=210)
+        assert answer["success"] is False and printer.told == []
+        assert "did not say whether a filament box is on it" in answer["error"]["message"]
+        printer.status["toolhead"]["estimated_print_time"] = 300.0
+        assert ask(tool, printer, saved_as=saved_as, temperature=210)["success"] is True
+
+    @pytest.mark.parametrize("tool", TOOLS)
+    @pytest.mark.parametrize("saved_as", ["creality", "moonraker"])
+    def test_whichever_one_read_is_missed(self, turned_on, ask, monkeypatch, tool, saved_as):
+        real, asked = MoonrakerAdapter._get_json, []
+
+        def but_one(self, path, **given):
+            asked.append(path)
+            if len(asked) == missed:
+                raise PrinterError("The printer did not answer.")
+            return real(self, path, **given)
+
+        monkeypatch.setattr(MoonrakerAdapter, "_get_json", but_one)
+        for missed in range(1, 14):
+            printer = turned_on(SPOOLS_IN_IT)
+            asked.clear()
+            answer = ask(tool, printer, saved_as=saved_as, temperature=210)
+            assert answer["success"] is False and printer.told == [], (missed, asked[missed - 1:missed])
 
 
 class TestAPrinterWithNoBox:

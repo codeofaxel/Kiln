@@ -171,6 +171,8 @@ _HEADS_FILAMENT_OBJECT = "print_task_config"
 _HEADS_FILAMENT_FIELDS: tuple[str, ...] = ("filament_exist", "filament_type", "filament_color_rgba")
 #: Klipper objects for feeders that push filament to a head on their own.
 _OWN_FEEDER_OBJECT = "filament_feed"
+#: A printer just switched on reports no box until it has looked for one; by this many seconds it has.
+_BOX_FOUND_BY_S = 120.0
 #: What a person is told when the printer lists a filament box and does not say whether one is on it.
 _BOX_NOT_READ = (
     "The printer did not say whether a filament box is on it, so Kiln heated and moved nothing. Try again in a "
@@ -2037,16 +2039,24 @@ class MoonrakerAdapter(PrinterAdapter):
         except PrinterError:
             if action == "purge":
                 raise
-            return None  # A load or unload is refused by the unit check it makes next
+            return None  # A load or unload asks again before anything is sent
         if not isinstance(objects, list) or "box" not in objects:
             return None
         try:
-            status = _safe_get(self._get_json("/printer/objects/query", params={"box": ""}), "result", "status", default={})
+            status = _safe_get(
+                self._get_json("/printer/objects/query", params={"box": "", "toolhead": "estimated_print_time"}),
+                "result", "status", default={},
+            )
         except PrinterError as exc:
             raise PrinterError(_BOX_NOT_READ, cause=exc, detail=exc.detail) from exc
         if not isinstance(_safe_get(status, "box", default=None), dict):
             raise PrinterError(_BOX_NOT_READ)
-        return _BOX_FEEDS_IT[action] if _box_slots(status) else None
+        if _box_slots(status):
+            return _BOX_FEEDS_IT[action]
+        running_s = _safe_get(status, "toolhead", "estimated_print_time", default=None)
+        if isinstance(running_s, (int, float)) and running_s < _BOX_FOUND_BY_S:
+            raise PrinterError(_BOX_NOT_READ)
+        return None
 
     def _refuse_if_multi_material(self, action: str) -> None:
         """Refuse when a unit owns the filament path, or when Kiln cannot tell."""
@@ -2095,6 +2105,8 @@ class MoonrakerAdapter(PrinterAdapter):
                 "rather than risk driving the extruder against a unit mid-move. "
                 "Check that Moonraker is reachable and try again."
             )
+        if self._done_by_the_printer("purge"):  # Asked as a purge asks: a missed answer stops it here
+            raise FilamentHandlingUnsupported(_BOX_FEEDS_IT[action])
 
     def _has_own_feeders(self) -> bool:
         """Whether Klipper configures feeders of the printer's own (``filament_feed`` objects)."""
