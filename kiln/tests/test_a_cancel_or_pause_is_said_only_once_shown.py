@@ -61,6 +61,8 @@ class _Printer(PrinterAdapter):
         self.pauses = 0
         self.readings = 0
         self.heat_sent: list[tuple[str, float]] = []
+        self.bed_target = 60.0
+        self.job: JobProgress | None = JobProgress(file_name="bracket.gcode", completion=40.0)
 
     @property
     def name(self) -> str:
@@ -80,11 +82,13 @@ class _Printer(PrinterAdapter):
             return self.status
         return PrinterState(
             state=self.status, connected=True, tool_temp_actual=210.0, tool_temp_target=210.0,
-            bed_temp_actual=60.0, bed_temp_target=60.0,
+            bed_temp_actual=60.0, bed_temp_target=self.bed_target,
         )
 
     def get_job(self) -> JobProgress:
-        return JobProgress(file_name="bracket.gcode", completion=40.0)
+        if self.job is None:
+            raise ConnectionError("printer did not answer")
+        return self.job
 
     def cancel_print(self) -> PrintResult:
         self.cancels += 1
@@ -169,8 +173,8 @@ def _isolated(tmp_path, monkeypatch):
     with hold._lock:
         entries = list(hold._entries.values())
         hold._entries.clear()
-        for ended in hold._awaited.values():
-            ended.set()
+        for watch in hold._awaited.values():
+            watch["ended"].set()
         hold._awaited.clear()
     for entry in entries:
         entry["stop_event"].set()
@@ -322,6 +326,74 @@ def test_a_print_that_ends_before_its_pause_shows_is_never_held(quick_watch) -> 
     server._pause_print_on(printer, "fake")
     assert _soon(lambda: server._pause_keepalive._awaited == {})
     assert not server._pause_keepalive.is_running(printer) and printer.heat_sent == []
+
+
+def _pause_awaited() -> _Printer:
+    """A printer sent a pause it goes on not showing, with the watch for it running."""
+    printer = _Printer(PrinterStatus.PRINTING)
+    assert server._pause_print_on(printer, "fake")["code"] == "PAUSE_NOT_SHOWN"
+    assert server._pause_keepalive._awaited != {}
+    return printer
+
+
+def _never_held(printer: _Printer) -> bool:
+    ended = _soon(lambda: server._pause_keepalive._awaited == {})
+    return ended and not server._pause_keepalive.is_running(printer) and printer.heat_sent == []
+
+
+def test_a_late_pause_on_another_print_is_not_held(quick_watch) -> None:
+    printer = _pause_awaited()
+    printer.job = JobProgress(file_name="another_part.gcode", completion=3.0)
+    printer.after = [PrinterStatus.PAUSED]
+    assert _never_held(printer)
+
+
+def test_a_late_pause_whose_print_cannot_be_read_is_not_held(quick_watch) -> None:
+    printer = _pause_awaited()
+    printer.job = None
+    printer.after = [PrinterStatus.PAUSED]
+    assert _never_held(printer)
+
+
+def test_a_temperature_someone_sets_ends_the_watch_for_a_late_pause(quick_watch) -> None:
+    printer = _pause_awaited()
+    assert server._pause_keepalive.retarget(printer, bed=0.0) is None
+    printer.after = [PrinterStatus.PAUSED]
+    assert _never_held(printer)
+
+
+def test_a_later_pause_that_asks_for_no_hold_ends_the_watch(quick_watch) -> None:
+    printer = _pause_awaited()
+    server._pause_print_on(printer, "fake", keep_temps=False)
+    printer.after = [PrinterStatus.PAUSED]
+    assert _never_held(printer)
+
+
+def test_heaters_that_read_off_while_it_prints_end_the_watch(quick_watch) -> None:
+    printer = _pause_awaited()
+    off = PrinterState(state=PrinterStatus.PRINTING, connected=True, tool_temp_target=0.0, bed_temp_target=0.0)
+    printer.after = [off, off, off, PrinterStatus.PAUSED]
+    assert _never_held(printer)
+
+
+def test_the_hold_keeps_the_bed_target_the_print_had_when_it_paused(quick_watch) -> None:
+    printer = _pause_awaited()
+    printer.bed_target = 45.0
+    printer.after = [PrinterStatus.PRINTING] * 6 + [PrinterStatus.PAUSED]
+    assert _soon(lambda: server._pause_keepalive.is_running(printer))
+    assert server._pause_keepalive.describe(printer)["bed_target"] == 45.0
+
+
+def test_a_watch_that_was_ended_starts_no_hold_at_the_hand_over() -> None:
+    import threading
+
+    printer, hold = _Printer(PrinterStatus.PAUSED), server._pause_keepalive
+    ended, stale = threading.Event(), threading.Event()
+    hold._awaited[hold._key(printer)] = {"ended": ended, "tool": 210.0, "bed": 60.0, "leave_nozzle": False, "seen": None}
+    assert hold.start(printer, 210.0, 60.0, awaited=stale) is False, "another watch's hand-over"
+    hold.stop(printer)
+    assert ended.is_set() and hold._awaited == {}
+    assert hold.start(printer, 210.0, 60.0, awaited=ended) is False and not hold.is_running(printer)
 
 
 def test_a_cancel_the_printer_shows_ends_the_watch_for_a_late_pause(quick_watch) -> None:
