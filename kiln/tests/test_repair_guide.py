@@ -68,8 +68,10 @@ class _Served:
         self.choices: list[dict[str, Any]] | None = None
         self.coverage: dict[str, Any] = {"maker": "Example Printers", "count": 1, "topics": ["belts"]}
         self.for_code: dict[str, Any] | None = None
+        self.asked: dict[str, Any] = {}
 
     def __call__(self, tool: str, **_question: Any) -> dict[str, Any]:
+        self.asked = dict(_question)
         if tool == "fault_reading":
             return {"success": True, "reading": None, "guide": self.for_code}
         found = self.guide and {"slug": SLUG, "guide": self.guide, "start_at_step": 1}
@@ -374,6 +376,26 @@ class TestAFaultCode:
     def test_a_code_in_either_place_is_read_as_one(self, served, asked):
         out = rg.repair_guide(MODEL, plan_only=True, **asked)
         assert out["guide"] == SLUG and out["hms_code"] == "12345678" and out["start_at_step"] == 1
+
+    @pytest.mark.parametrize("typed, sent", [
+        ("FB2864", "FB2864"), ("[FB2864]", "FB2864"), ("fb2864", "fb2864"), ("FS2843", "FS2843"),
+        ("key864", "key864"), ("key843", "key843"), ("E0500", "E0500"), ("12608", "12608"),
+        ("the screen says FB2864", "FB2864"),
+    ])
+    def test_a_code_written_another_makers_way_is_asked_about_as_typed(self, served, typed, sent):
+        out = rg.repair_guide(MODEL, plan_only=True, hms_code=typed)
+        assert out["success"] is True and out["guide"] == SLUG and out["hms_code"] == sent
+        assert served.asked["code"] == sent
+
+    def test_a_code_no_guide_answers_is_told_so_not_refused(self, served):
+        served.guide = None
+        out = rg.repair_guide(MODEL, hms_code="FS2843")
+        assert out["success"] is True and out["guide"] is None and out["hms_code"] == "FS2843"
+
+    @pytest.mark.parametrize("typed", ["", "  ", "[]", "--"])
+    def test_nothing_typed_is_still_asked_what_to_repair(self, served, typed):
+        out = rg.repair_guide(MODEL, hms_code=typed)
+        assert out["success"] is False and out["error"]["code"] == "INVALID_INPUT"
 
 
 class TestNoGuideIsAnswered:

@@ -476,6 +476,20 @@ def _offer_the_mark(topic: Any, model: str, printer_name: str | None) -> dict[st
     }
 
 
+#: The longest code sent on as typed.
+_TYPED_CODE_MAX = 24
+
+
+def _code_as_typed(said: str) -> str:
+    """A code written another maker's way, as the person typed it.
+
+    The word with a digit in it, letters and digits only; ``""`` when nothing
+    typed has a digit.  Kiln's servers say whether it is a code they know.
+    """
+    words = ["".join(c for c in word if c.isalnum()) for word in str(said or "").split()]
+    return next((word[:_TYPED_CODE_MAX] for word in words if any(c.isdigit() for c in word)), "")
+
+
 def run_repair_guide(
     *,
     printer_id: str = "",
@@ -501,7 +515,7 @@ def run_repair_guide(
         )
     # A code anywhere in ``topic`` is read as the fault code it is.
     codes = list(extract_codes(hms_code)) + list(extract_codes(topic))
-    code = codes[0].replace("_", "") if codes else ""
+    code = codes[0].replace("_", "") if codes else _code_as_typed(hms_code)
     if not topic.strip() and not code and not guide.strip():
         return _srv._error_dict(
             "Say what to repair: a topic (cutter, nozzle, hotend, `ptfe_tube`, `extruder_gears`, belts, "
