@@ -392,14 +392,13 @@ _CREALITY_PAGE = "/info"
 
 
 def _creality_makes(model: str) -> bool:
-    """Whether *model*, as a printer names itself, is one Creality makes: its
-    code (``F008``), or a name Kiln's catalog has a Creality printer under."""
+    """Whether *model*, as a printer names itself, is one Creality makes."""
     from kiln.printer_declaration import PrinterDeclarationError, declare_printer
 
-    named = model.split("_", 1)[0]  # "K1C_CFS-C" is a K1C
+    named = model.split("_", 1)[0]
     if re.fullmatch(r"F\d{3}", named):
         return True
-    for spelled in (named, named.removeprefix("CR-")):  # "CR-K1 Max" is a K1 Max
+    for spelled in (named, named.removeprefix("CR-")):
         try:
             if declare_printer(None, spelled).make == "Creality":
                 return True

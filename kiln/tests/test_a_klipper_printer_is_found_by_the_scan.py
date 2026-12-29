@@ -1,8 +1,7 @@
 """A Klipper printer on the network is found by the scan and by its address.
 
 A stand-in answers over real HTTP the way a Klipper printer's own server
-does: the state inside a ``result`` envelope, the same service on two ports,
-and a web page on another port that answers 404 to everything Kiln asks.
+does, so the scan and a typed address are tested against it.
 """
 
 from __future__ import annotations

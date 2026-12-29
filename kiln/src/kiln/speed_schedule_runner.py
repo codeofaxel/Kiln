@@ -418,8 +418,7 @@ def _once_it_shows(adapter: Any, percent: int) -> int | None:
 
 
 def _cut_short(adapter: Any, state: Any) -> bool:
-    """Whether *state* shows a print that is over and did not finish, on a
-    printer that never says an emergency stop ended it (a Bambu)."""
+    """Whether *state* shows a print that is over and did not finish."""
     return (
         takes_presets(adapter) and _word(state) in _ENDED
         and ending_the_printer_said(state, None) != JobResult.COMPLETED.value

@@ -171,7 +171,7 @@ def test_a_count_the_owner_gave_outranks_a_changer_kiln_cannot_see(monkeypatch) 
 def test_a_connection_that_cannot_show_a_changer_goes_by_the_count_a_start_goes_by(tmp_path: Path, monkeypatch) -> None:
     """OctoPrint, USB, Duet and Elegoo show Kiln no filament changer.  A slice
     for one holds one filament exactly where the start check would hold a
-    file of two, the owner's number first."""
+    file of two."""
     from kiln import printer_feeds as feeds_mod
     from kiln.plugins.slicer_tools import _one_feed_reader
 

@@ -373,7 +373,7 @@ def usable_hardware_id(value: Any) -> str | None:
 #: The fewest characters a board serial keeps, its leading zeros aside, and
 #: still names one machine.
 _SHORTEST_BOARD_SERIAL = 6
-#: Serials that only count up, which a board writes when it has none.
+#: Serials Kiln does not take as naming one machine.
 _COUNTED_UP = frozenset("123456789abcdef"[:n] for n in range(6, 16)) | frozenset({"1234567890", "0123456789abcdef"})
 
 

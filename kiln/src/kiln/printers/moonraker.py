@@ -171,7 +171,7 @@ _HEADS_FILAMENT_OBJECT = "print_task_config"
 _HEADS_FILAMENT_FIELDS: tuple[str, ...] = ("filament_exist", "filament_type", "filament_color_rgba")
 #: Klipper objects for feeders that push filament to a head on their own.
 _OWN_FEEDER_OBJECT = "filament_feed"
-#: A printer just switched on reports no box until it has looked for one; by this many seconds it has.
+#: Before this many seconds of running, a printer that reports no box is read as not yet known.
 _BOX_FOUND_BY_S = 120.0
 #: What a person is told when the printer lists a filament box and does not say whether one is on it.
 _BOX_NOT_READ = (

@@ -1,8 +1,7 @@
 """A board serial that lost its leading zeros still names its machine.
 
-Some printers hand over their board's serial without its leading zeros, so a
-real id can be seven characters or fewer.  It still tells one machine from
-another.  A serial a board fills in with nothing does not.
+A board serial of seven characters or fewer still names its machine.  A
+serial a board fills in with nothing does not.
 """
 
 from __future__ import annotations

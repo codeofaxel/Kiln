@@ -48,8 +48,7 @@ class Network:
     answer it, and nobody at the rest.  Nothing here really waits: each
     address adds up the seconds a real one would have kept Kiln waiting.
 
-    A port that is closed says so at once on some computers, and on a Mac a
-    second after it is asked."""
+    A port that is closed may say so at once or only after a delay."""
 
     def __init__(
         self, answers: dict[str, Answer], *, at: int, port: int = 80, opens_in_s: float = 0.02,
@@ -142,7 +141,7 @@ def test_the_last_address_is_reached_in_time(monkeypatch, hung, within_s, asked_
 
 
 def test_a_scan_leaves_room_for_what_a_server_already_has_open():
-    """Each address asked holds a connection, and a program a desktop app starts may have 256 files open."""
+    """Each address asked holds a connection, so a scan stays well under the open-file limit."""
     assert 2 * discovery._ASKED_AT_ONCE <= 256 - 64
 
 

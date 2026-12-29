@@ -3,8 +3,8 @@
 :class:`StandIn` answers over real HTTP at the ports a printer's maker uses,
 each moved to a free one, and :func:`at_home` has Kiln look for it there.  The
 answers are the ones the printers give: a Klipper printer's state inside a
-``result`` envelope, a refusal inside an ``error`` one, and a web page that
-answers any address with itself.
+``result`` envelope, a refusal inside an ``error`` one, and a printer's own
+web page.
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ WANTS_A_KEY = {ANY: said({"error": {"code": 401, "message": "Unauthorized", "tra
 
 
 def own_page(model: Any = "F008", **more: Any) -> dict[str, Answer]:
-    """The web port of a Creality printer: its own page on one address, nothing at the rest."""
+    """The web port of a Creality printer."""
     stated = {"mac": "FCEE28000A1B", "model": model, "sn": "00000000000A1B", "version": "1.0.0", **more}
     return {"/info": said(stated), ANY: page(404)}
 

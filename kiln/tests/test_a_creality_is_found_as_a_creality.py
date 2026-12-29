@@ -216,7 +216,7 @@ def test_a_creality_set_up_by_hand_is_still_told_what_to_switch_on():
     first = backend_for("creality").first
     assert first and connection_guide("creality", discovered=False)["first"] == list(first)
     assert first[0] in setup_summary()
-    # A Bambu Lab printer answers a scan with its switches off, so it is told either way.
+    # A Bambu Lab printer is told what to switch on whether or not a scan found it.
     assert connection_guide("bambu", discovered=True)["first"] == list(backend_for("bambu").first)
 
 

@@ -244,7 +244,7 @@ class TestAPrinterThatDoesNotSay:
     @pytest.mark.parametrize("tool", TOOLS)
     @pytest.mark.parametrize("saved_as", ["creality", "moonraker"])
     def test_nor_is_a_printer_just_switched_on(self, turned_on, ask, tool, saved_as):
-        """Ready for work before it has found the box on it, it reports none."""
+        """A printer just switched on has not yet said whether a filament box is on it."""
         started = {"extruder": "extruder", "homed_axes": "", "estimated_print_time": 35.0}
         printer = turned_on(NO_BOX_ON_IT, also={"toolhead": started})
         answer = ask(tool, printer, saved_as=saved_as, temperature=210)

@@ -346,7 +346,7 @@ def test_every_reading_of_a_printer_is_decided_after_a_stop(monkeypatch) -> None
         unread = PrinterState(connected=False, state=status, cause=CAUSE_SILENT)
         assert emergency.stop_not_shown(types.SimpleNamespace(get_state=lambda unread=unread: unread)), status
     gone = types.SimpleNamespace(get_state=lambda: nothing_behind_state("OctoPrint has no printer."))
-    assert emergency.stop_not_shown(gone) is None, "OctoPrint lets go of a printer it has stopped"
+    assert emergency.stop_not_shown(gone) is None, "a reading with no printer behind it counts as a stop the printer showed"
 
 
 @pytest.mark.parametrize(("after", "confirmed"), [(PRINTS_ON, False), (STOPS, True)])
