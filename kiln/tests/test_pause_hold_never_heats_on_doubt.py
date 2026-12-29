@@ -139,6 +139,7 @@ class _Printer(PrinterAdapter):
 
     def emergency_stop(self) -> PrintResult:
         self.hold_running_at_stop = server._pause_keepalive.is_running(self)
+        self.status = PrinterStatus.ERROR
         return PrintResult(success=True, message="stopped")
 
     def get_job(self) -> JobProgress:
