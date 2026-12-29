@@ -169,9 +169,6 @@ def _isolated(tmp_path, monkeypatch):
     with hold._lock:
         entries = list(hold._entries.values())
         hold._entries.clear()
-        for ended in hold._awaited.values():
-            ended.set()
-        hold._awaited.clear()
     for entry in entries:
         entry["stop_event"].set()
         entry["thread"].join(timeout=2.0)
@@ -284,54 +281,12 @@ def test_a_pause_the_printer_shows_is_a_success_and_is_held() -> None:
     assert out["keep_alive"]["active"] is True
 
 
-def _soon(happened, within: float = 3.0) -> bool:
-    until = time.monotonic() + within
-    while time.monotonic() < until:
-        if happened():
-            return True
-        time.sleep(0.02)
-    return False
-
-
-@pytest.fixture
-def quick_watch(monkeypatch):
-    monkeypatch.setattr(server, "_LATE_PAUSE_EVERY_S", 0.05)
-    monkeypatch.setattr(server, "_LATE_PAUSE_WATCH_S", 5.0)
-
-
-def test_a_pause_that_shows_late_is_held_without_being_asked_for_again(quick_watch) -> None:
-    printer = _Printer(*[PrinterStatus.PRINTING] * 30, PrinterStatus.PAUSED)
-    out = server._pause_print_on(printer, "fake")
-    assert out["success"] is False and out["code"] == "PAUSE_NOT_SHOWN"
-    assert out["message"].endswith("Kiln keeps watching, and holds the bed warm once the printer shows the pause.")
-    assert "`" not in out["message"] and "once more" not in out["message"]
-    assert not server._pause_keepalive.is_running(printer) and printer.heat_sent == []
-    assert _soon(lambda: server._pause_keepalive.is_running(printer)), "the hold begins when the printer shows the pause"
-
-
-def test_a_late_pause_is_watched_for_only_where_heat_was_wanted_and_the_print_may_go_on(quick_watch) -> None:
+def test_a_pause_not_shown_says_how_to_get_the_bed_held_where_that_is_true() -> None:
+    out = server._pause_print_on(_Printer(PrinterStatus.PRINTING), "fake")
+    assert "ask Kiln to pause it once more" in out["message"] and "`" not in out["message"]
     for reads, heat in ((PrinterStatus.PRINTING, False), (PrinterStatus.IDLE, True), (PrinterStatus.UNKNOWN, True)):
-        printer = _Printer(reads)
-        out = server._pause_print_on(printer, "fake", keep_temps=heat)
-        assert "Kiln keeps watching" not in out["message"], (reads, heat)
-        assert server._pause_keepalive._awaited == {}, (reads, heat)
-
-
-def test_a_print_that_ends_before_its_pause_shows_is_never_held(quick_watch) -> None:
-    printer = _Printer(*[PrinterStatus.PRINTING] * 30, PrinterStatus.IDLE)
-    server._pause_print_on(printer, "fake")
-    assert _soon(lambda: server._pause_keepalive._awaited == {})
-    assert not server._pause_keepalive.is_running(printer) and printer.heat_sent == []
-
-
-def test_a_cancel_the_printer_shows_ends_the_watch_for_a_late_pause(quick_watch) -> None:
-    printer = _Printer(PrinterStatus.PRINTING)
-    server._pause_print_on(printer, "fake")
-    assert server._pause_keepalive._awaited != {}
-    printer.after = [PrinterStatus.IDLE]
-    assert server._cancel_print_on(printer, "fake")["success"] is True
-    assert _soon(lambda: server._pause_keepalive._awaited == {})
-    assert not server._pause_keepalive.is_running(printer)
+        out = server._pause_print_on(_Printer(reads), "fake", keep_temps=heat)
+        assert "once more" not in out["message"], (reads, heat)
 
 
 def test_a_printer_that_says_nothing_of_its_pause_is_not_waited_on(monkeypatch) -> None:

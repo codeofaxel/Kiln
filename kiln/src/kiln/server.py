@@ -7381,10 +7381,6 @@ _CONFIRM_TOKEN_TTL: float = 300.0  # 5 minutes
 
 # Seconds between bed re-sends during a pause.
 _PAUSE_KEEPALIVE_INTERVAL_S: float = 120.0
-#: How long a pause that was sent and not shown is watched for, and how often
-#: the printer is read meanwhile.
-_LATE_PAUSE_WATCH_S: float = 900.0
-_LATE_PAUSE_EVERY_S: float = 3.0
 
 # A target read back within this of what the hold last asked for is the
 # hold's own request: some firmware stores targets in whole degrees.  Any
@@ -7480,58 +7476,6 @@ class _PauseKeepAlive:
         # fingerprint -> the print that was paused, so its heat is never sent
         # to another one the printer has on it by then.
         self._paused: dict[str, SeenAs] = {}
-        # fingerprint -> what ends the watch for a pause sent and not shown yet.
-        self._awaited: dict[str, Any] = {}
-
-    def start_once_paused(
-        self, adapter: PrinterAdapter, tool_target: float, bed_target: float, *, leave_nozzle: bool = False,
-    ) -> None:
-        """Watch *adapter*, sent a pause it has not shown, and begin its hold
-        (:meth:`start`) the moment it reads as paused.  The watch ends by
-        itself when the print is over, when the hold is stopped, or after
-        :data:`_LATE_PAUSE_WATCH_S`; a machine has one at a time."""
-        import threading
-
-        key = self._key(adapter)
-        with self._lock:
-            if key in self._awaited:
-                return
-            ended = self._awaited[key] = threading.Event()
-        threading.Thread(
-            target=self._await_pause, args=(key, ended, adapter, tool_target, bed_target, leave_nozzle),
-            name=f"kiln-pause-awaited-{_lifecycle_printer_name(adapter)}", daemon=True,
-        ).start()
-
-    def _await_pause(
-        self, key: str, ended: Any, adapter: PrinterAdapter, tool_target: float, bed_target: float, leave_nozzle: bool,
-    ) -> None:
-        """Read the printer until it shows the pause, then hold it; nothing is sent before that."""
-        import time
-
-        from kiln.printers import shown
-
-        until = time.monotonic() + _LATE_PAUSE_WATCH_S
-        try:
-            while time.monotonic() < until and not ended.is_set():
-                status = shown.reading(adapter, _LATE_PAUSE_EVERY_S)
-                if status is PrinterStatus.PAUSED:
-                    try:
-                        job = adapter.get_job()
-                    except Exception as exc:  # noqa: BLE001 -- the hold starts without the print's name
-                        logger.debug("pause hold: the paused print was not read: %s", exc)
-                        job = None
-                    with self._lock:
-                        self._awaited.pop(key, None)
-                    if not ended.is_set():
-                        self.start(adapter, tool_target, bed_target, leave_nozzle=leave_nozzle, job=job)
-                    return
-                if status in shown.NO_PRINT:
-                    return  # the print is over: there is nothing to hold
-                ended.wait(_LATE_PAUSE_EVERY_S)
-        finally:
-            with self._lock:
-                if self._awaited.get(key) is ended:
-                    del self._awaited[key]
 
     @staticmethod
     def _key(adapter: PrinterAdapter) -> str:
@@ -7616,11 +7560,8 @@ class _PauseKeepAlive:
             entry = self._entries.pop(key, None)
             self._resume_nozzle.pop(key, None)
             self._paused.pop(key, None)
-            awaited = self._awaited.pop(key, None)
         if entry is not None:
             entry["stop_event"].set()
-        if awaited is not None:
-            awaited.set()
 
     def _forget_if_another(self, adapter: PrinterAdapter, job: JobProgress | None = None) -> None:
         """Forget the pause when the printer has another print on it by now:
@@ -14632,11 +14573,10 @@ def _pause_print_on(
         out["printer_name"] = target_name
         wanted_heat = snapshot is not None and (snapshot["tool"] > 0 or snapshot["bed"] > 0)
         if wanted_heat and shown.may_still_print(result):
-            # The pause may land late: the hold begins when the printer shows it.
-            _pause_keepalive.start_once_paused(
-                adapter, snapshot["tool"], snapshot["bed"], leave_nozzle=leave_nozzle,
+            out["message"] = (
+                f"{result.message} If it shows as paused then, ask Kiln to pause it once more: Kiln keeps "
+                "the bed warm only for a pause it has seen."
             )
-            out["message"] = f"{result.message} Kiln keeps watching, and holds the bed warm once the printer shows the pause."
         return out
 
     # Start (or refresh) the keep-alive daemon.  Idempotent: if a
