@@ -106,7 +106,7 @@ SLOW = [("prusalink", PRUSA_LINK, 80), ("duet", DUET, 80), ("octoprint", OCTOPRI
 @pytest.mark.parametrize("refuses_in_s", [0.0, 1.0], ids=["", "on a Mac"])
 @pytest.mark.parametrize("asked_for_s", [5.0, 12.0])
 @pytest.mark.parametrize(("make", "answers", "port"), SLOW, ids=[f"{make}-{port}" for make, _, port in SLOW])
-@pytest.mark.parametrize("opens_in_s", [0.42, 0.8, 1.1])
+@pytest.mark.parametrize("opens_in_s", [0.42, 0.8, 1.1, 1.5, 2.5])
 def test_a_printer_asleep_on_wifi_is_found(monkeypatch, opens_in_s, make, answers, port, asked_for_s, refuses_in_s):
     network = Network(answers, at=20, port=port, opens_in_s=opens_in_s, refuses_in_s=refuses_in_s)
     found, _said = _scan(monkeypatch, network, timeout=asked_for_s)
@@ -131,7 +131,7 @@ def test_a_printer_that_leaves_one_question_unanswered_is_asked_the_next(monkeyp
 
 
 @pytest.mark.parametrize("asked_for_s", [5.0, 12.0, 20.0, 30.0, 60.0])
-@pytest.mark.parametrize(("hung", "within_s"), [(range(0), 10.0), (range(100, 120), 14.0), (range(100, 160), 16.0)])
+@pytest.mark.parametrize(("hung", "within_s"), [(range(0), 12.0), (range(100, 120), 15.0), (range(100, 160), 16.0)])
 def test_the_last_address_is_reached_in_time(monkeypatch, hung, within_s, asked_for_s):
     """Nobody at any other address, and then 20 and 60 devices that take a question and never answer."""
     network = Network(OCTOPRINT, at=254, port=5000, hung=hung)

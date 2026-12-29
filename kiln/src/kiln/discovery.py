@@ -215,6 +215,8 @@ def discover_printers(
 #: port after that.
 _FIRST_CONNECT_S = 1.2
 _NEXT_CONNECT_S = 0.5
+#: How many times a port is tried before its other questions are skipped.
+_TRIES_TO_OPEN = 2
 #: How long an address that accepted a connection has to answer, and how long
 #: once it has left a question unanswered.
 _ANSWER_TIMEOUT_S = 2.0
@@ -717,12 +719,12 @@ def _try_http_probe(
     def _probe_single(host_num: int) -> list[DiscoveredPrinter]:
         host = f"{subnet}.{host_num}"
         found: list[DiscoveredPrinter] = []
-        silent: set[int] = set()  # ports that never opened
+        unopened = dict.fromkeys((target[0] for target in _PROBE_TARGETS), 0)  # tries that did not open a port
         answer: dict[int, float] = {}  # how long each open port has for its next question
         connect = first_connect
 
         for port, path, expected_key, printer_type in _PROBE_TARGETS:
-            if path is None or port in silent or _already_found(printer_type, found):
+            if path is None or unopened[port] >= _TRIES_TO_OPEN or _already_found(printer_type, found):
                 continue
 
             url = f"http://{host}:{port}{path}"
@@ -733,7 +735,7 @@ def _try_http_probe(
                 answer[port] = _ANSWER_TIMEOUT_S
                 _keep(_identified(host, port, printer_type, expected_key, resp, "http_probe", found), found)
             except requests.ConnectTimeout:
-                silent.add(port)
+                unopened[port] += 1
             except requests.Timeout:
                 answer[port] = _ANSWER_AGAIN_S
             except (
