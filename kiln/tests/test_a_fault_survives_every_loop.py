@@ -374,6 +374,7 @@ class TestTheBusyQuestion:
         adapter = mock.MagicMock()
         adapter.get_state.return_value = _state(PrinterStatus.PAUSED, fault=True)
         adapter._filament_material_window.return_value = (200.0, 220.0, "test")
+        adapter._done_by_the_printer.return_value = None
 
         plan = PrinterAdapter._prepare_filament_op(
             adapter,
