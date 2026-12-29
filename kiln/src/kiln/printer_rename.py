@@ -1008,7 +1008,7 @@ def _carry_account(old: str, new: str, warnings: list[str]) -> tuple[int, Callab
     if signed_out:
         warnings.append(
             "Not signed in to a Kiln account, so nothing on an account was renamed; if this printer "
-            f"has records there under {old!r}, sign in and run `{kiln_command('rename-printer', old, new, '--account-only')}`."
+            f"has records there under {old!r}, sign in and run `{kiln_command('rename-printer --account-only', old, new)}`."
         )
         return 0, None
     answer = rename_on_account(old, new)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import time
 from pathlib import Path
 from typing import Any
@@ -774,6 +775,18 @@ class TestTheDoors:
         out = CliRunner().invoke(cli, ["rename-printer", OLD, NEW, "--account-only", "--json"])
         assert out.exit_code == 0, out.output
         assert calls == [(OLD, NEW)] and OLD in _saved(bench["config"])["printers"]
+
+    def test_the_step_said_to_a_signed_out_person_runs(self, bench, monkeypatch):
+        """Signed out, the rename names the command that moves the account's
+        records later.  Typed as printed, that line reaches the account step
+        (which asks for a sign-in); it is not turned away as mistyped."""
+        monkeypatch.setenv("KILN_CLI", "kiln")
+        result = rename_printer(OLD, NEW)
+        said = next(w for w in result["warnings"] if "Not signed in" in w)
+        words = shlex.split(said.split("`")[1])
+        assert words[0] == "kiln", said
+        out = CliRunner().invoke(cli, words[1:])
+        assert "Sign in" in out.output, out.output
 
     def test_account_only_signed_out_is_refused(self, bench):
         out = CliRunner().invoke(cli, ["rename-printer", OLD, NEW, "--account-only"])
