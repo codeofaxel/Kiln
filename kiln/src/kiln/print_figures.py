@@ -755,9 +755,11 @@ def _left(job_block: dict[str, Any]) -> str:
 
 
 def _going_for(job_block: dict[str, Any], row: dict[str, Any] | None) -> int | None:
-    """How long the print that is running has been going, in seconds."""
+    """How long the print that is running has been going, in seconds: the
+    printer's own figure, or Kiln's record of the start while the printer
+    gives none, or a clock that has not begun."""
     own, began = _own_seconds(job_block), _positive((row or {}).get("created_at"))
-    return own if own is not None or began is None else max(0, int(time.time() - began))
+    return own if own or began is None else max(0, int(time.time() - began))
 
 
 def _took(adapter: Any, job_block: dict[str, Any], row: dict[str, Any] | None) -> int | None:

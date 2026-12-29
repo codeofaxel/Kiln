@@ -1598,7 +1598,8 @@ class MoonrakerAdapter(PrinterAdapter):
         if print_duration is not None:
             print_time_seconds = round(float(print_duration))
 
-        if print_time_seconds is not None and completion is not None and completion > 0:
+        # A print clock that has not begun says nothing of the time left
+        if print_time_seconds and completion is not None and completion > 0:
             total_estimated = print_time_seconds / (completion / 100.0)
             print_time_left_seconds = max(0, int(total_estimated - print_time_seconds))
 
