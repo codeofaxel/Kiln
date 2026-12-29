@@ -2273,19 +2273,18 @@ class TestRegisterPrinterMatchedByMachineId:
         assert "voron" not in registry
         assert cfg.read_text() == before
 
-    @pytest.mark.parametrize("reported", [None, "0"])
-    def test_an_id_that_cannot_be_read_replaces_and_says_so(self, door, reported):
+    def test_an_id_that_cannot_be_read_replaces_and_says_so(self, door):
         import yaml
 
         cfg, registry, built, reports = door
-        reports["value"] = reported
+        reports["value"] = None
         result = register_printer(
             name="voron", printer_type="moonraker", printer_model="voron_2", host="http://10.0.0.9", verify_connection=False,
         )
         assert result["success"] is True, result
         assert result["saved"] == "replaced"
         assert "machine_identity" not in result
-        assert any("gave Kiln no id of its own" in w for w in result.get("warnings", []))
+        assert any("could not read this printer's own id" in w for w in result.get("warnings", []))
         assert built[0].camera is None
         entry = yaml.safe_load(cfg.read_text())["printers"]["voron"]
         assert "api_key" not in entry

@@ -959,9 +959,7 @@ def read_machine_identity_bounded(
     *,
     timeout_seconds: float = MACHINE_IDENTITY_READ_SECONDS,
 ) -> MachineIdentity | None:
-    """Run *read* with a time limit; ``None`` when it fails, runs over, or names no one machine."""
-    from kiln.machine_repairs import usable_hardware_id
-
+    """Run *read* with a time limit; ``None`` when it fails or runs over."""
     box: list[MachineIdentity | None] = [None]
 
     def _run() -> None:
@@ -970,7 +968,7 @@ def read_machine_identity_bounded(
         except Exception:
             logger.debug("machine identity read failed", exc_info=True)
             return
-        if isinstance(found, MachineIdentity) and usable_hardware_id(found.value):
+        if isinstance(found, MachineIdentity) and found.value.strip():
             box[0] = found
 
     worker = threading.Thread(target=_run, name="kiln-machine-identity", daemon=True)

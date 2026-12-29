@@ -18360,8 +18360,9 @@ def register_printer(
             machine_identity = read_machine_identity_bounded(adapter.read_machine_identity)
             if machine_identity is None:
                 identity_warning = (
-                    "This printer gave Kiln no id of its own, so Kiln knows it by its address. If its "
-                    "address changes, add it again with all its details."
+                    "Kiln could not read this printer's own id, so it is known by its address "
+                    "only; a later registration under this name at a new address cannot be "
+                    "matched to it."
                 )
         if machine_identity is not None:
             try:

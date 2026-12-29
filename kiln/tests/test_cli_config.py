@@ -437,10 +437,10 @@ class TestSaveWithAReadMachineId:
         # every printer saved before it a different machine.
         cfg = self._saved_mk4(tmp_path)
         result = save_printer("mk4", "prusalink", "http://10.0.0.9",
-                              machine_identity=self._identity("mk4-workshop", source="prusalink_info.hostname"),
+                              machine_identity=self._identity("OTHER", source="prusalink_info.hostname"),
                               config_path=cfg, probe=False)
         assert result.outcome == "replaced"
-        assert _entry(cfg, "mk4")["machine_id"] == "mk4-workshop"
+        assert _entry(cfg, "mk4")["machine_id"] == "OTHER"
 
     def test_a_save_at_the_same_address_keeps_the_saved_id_when_none_was_read(self, tmp_path):
         cfg = self._saved_mk4(tmp_path)
@@ -449,42 +449,6 @@ class TestSaveWithAReadMachineId:
         assert result.outcome == "updated"
         assert _entry(cfg, "mk4")["machine_id"] == "CZPX4720X004XC34242"
         assert "machine_id" not in result.notice
-
-    @pytest.mark.parametrize("nothing", ["0", "00000000", "0000000000000000", "unknown", "None", "To be filled by O.E.M."])
-    def test_an_id_a_board_fills_in_with_nothing_names_no_machine(self, tmp_path, nothing):
-        cfg = tmp_path / "config.yaml"
-        blank = self._identity(nothing, source="moonraker_system_info.cpu_info.serial_number")
-        first = save_printer("k2", "creality", "http://10.0.0.5:7125", api_key="secret", printer_model="k2_plus",
-                             machine_identity=blank, config_path=cfg, probe=False)
-        assert first.machine_identity is None and "machine_id" not in _entry(cfg, "k2")
-        # Another printer whose board says the same, at another address: not matched to the first.
-        second = save_printer("k2", "creality", "http://10.0.0.9:7125", machine_identity=blank,
-                              config_path=cfg, probe=False)
-        assert second.outcome == "replaced"
-        assert "api_key" not in _entry(cfg, "k2") and "printer_model" not in _entry(cfg, "k2")
-
-    def test_a_blank_id_saved_earlier_names_no_machine_and_leaves_at_the_next_save(self, tmp_path):
-        import yaml
-
-        from kiln.cli.config import saved_printer_for_update
-
-        source = "moonraker_system_info.cpu_info.serial_number"
-        cfg = tmp_path / "config.yaml"
-        saved = {"type": "creality", "host": "http://10.0.0.5:7125", "api_key": "secret",
-                 "machine_id": "0", "machine_id_source": source}
-        cfg.write_text(yaml.safe_dump({"printers": {"k2": saved}}), encoding="utf-8")
-        cfg.chmod(0o600)
-        moved = saved_printer_for_update("k2", "creality", "http://10.0.0.9:7125",
-                                         machine_identity=self._identity("0", source=source), config_path=cfg)
-        assert moved.outcome == "replaced"
-        # The same printer, once its board does report an id, is not turned away as a different one.
-        result = save_printer("k2", "creality", "http://10.0.0.5:7125",
-                              machine_identity=self._identity("b898bdb4", source=source), config_path=cfg, probe=False)
-        assert result.outcome == "updated" and _entry(cfg, "k2")["machine_id"] == "b898bdb4"
-        cfg.write_text(yaml.safe_dump({"printers": {"k2": saved}}), encoding="utf-8")
-        save_printer("k2", "creality", "http://10.0.0.5:7125", config_path=cfg, probe=False)
-        entry = _entry(cfg, "k2")
-        assert "machine_id" not in entry and "machine_id_source" not in entry and entry["api_key"] == "secret"
 
     def test_the_result_carries_the_id_the_entry_holds(self, tmp_path):
         cfg = tmp_path / "config.yaml"
