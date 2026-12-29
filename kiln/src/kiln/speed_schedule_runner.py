@@ -430,13 +430,20 @@ def _kept_from(adapter: Any, since: float, state: Any) -> str | None:
     follow a colon in a sentence: it was sent an emergency stop, confirmed or
     not, by this process after *since* or by any Kiln process that has one on
     record, or its reading shows one halted it.  ``None`` when it may be."""
-    from kiln.emergency import get_emergency_coordinator
+    from kiln.emergency import StopReading, get_emergency_coordinator
     from kiln.emergency_start import start_refusal
 
+    coordinator = get_emergency_coordinator()
+    try:
+        on_record = coordinator.read_stop(outcome_printer_name(adapter))
+    except Exception:  # noqa: BLE001 -- a record that cannot be asked is one that cannot be read
+        on_record = StopReading.UNREADABLE
     sent = getattr(adapter, "_emergency_sent_at", None)
-    if (isinstance(sent, float) and sent > since) or emergency_stopped(state) or start_refusal(adapter) is not None:
+    stopped = (isinstance(sent, float) and sent > since) or emergency_stopped(state) or on_record is StopReading.STOPPED
+    if stopped or start_refusal(adapter) is not None:
         return "the printer was stopped with the emergency stop, so Kiln sends it nothing"
-    if _cut_short(adapter, state) and not getattr(get_emergency_coordinator(), "_persist_enabled", True):
+    no_record = on_record is StopReading.UNREADABLE or not getattr(coordinator, "_persist_enabled", True)
+    if _cut_short(adapter, state) and no_record:
         return "the print was cut short and Kiln can't tell whether an emergency stop did it, so it sends nothing"
     return None
 

@@ -522,6 +522,16 @@ class TestAfterAnEmergencyStop:
         assert printing.machine.sent == [50], "a speed was sent after the emergency stop"
         assert "emergency stop" in run.speed.said and "To set it yourself, " in run.speed.said
 
+    def test_with_a_stop_record_that_cannot_be_read(self, printing, another_kiln, monkeypatch) -> None:
+        printing.start()
+        printing.prints(2, 3)
+        monkeypatch.setattr(emergency.EmergencyCoordinator, "_read_saved", lambda self: ({}, False))
+        another_kiln.stops_the_printer()
+
+        run = printing.over()
+        assert printing.machine.sent == [50], "a speed was sent after the emergency stop"
+        assert "emergency stop" in run.speed.said
+
     def test_sent_as_a_speed_is_about_to_be(self, printing, monkeypatch) -> None:
         """The last look before a speed goes out is at the stop."""
         printing.start()
