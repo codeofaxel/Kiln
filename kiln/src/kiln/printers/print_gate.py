@@ -2260,16 +2260,15 @@ def run_adapter_gate(
             if scanned is not None:
                 verdict = scanned
         if fetched and not verdict.get("blocked") and str(printer_id or "").lower().startswith("bambu"):
-            from kiln.printers.bambu_3mf import bambu_archive_problems
+            from kiln.printers.bambu_3mf import ARCHIVE_NOT_READY, archive_refusal_words, bambu_archive_problems
 
             problems = bambu_archive_problems(fetched, name=str(file_name or ""))
             if problems:
                 verdict = {
                     "blocked": True,
-                    "reason": (
-                        f"{os.path.basename(str(file_name))} is not ready for the printer: "
-                        + "; ".join(problems) + "."
-                    ),
+                    "code": ARCHIVE_NOT_READY,
+                    "reason": archive_refusal_words(str(file_name or ""), problems, on_the_printer=True),
+                    "detail": "; ".join(problems),
                 }
         elif fetched and not verdict.get("blocked"):
             from kiln.printers.gcode_complete import (

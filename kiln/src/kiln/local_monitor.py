@@ -729,6 +729,10 @@ _CONFIRM_WORDS = {
 }
 
 
+#: Answers that say a pause or a cancel was sent and the printer has not shown it yet.
+_SENT_NOT_SHOWN = ("CANCEL_NOT_SHOWN", "PAUSE_NOT_SHOWN")
+
+
 def _control(action: str | None, printer_name: str | None) -> dict[str, Any]:
     """One panel control, through the public tool that already owns it.
 
@@ -767,6 +771,9 @@ def _control(action: str | None, printer_name: str | None) -> dict[str, Any]:
                 "failure": {"code": "CONFIRMATION_REQUIRED",
                             "message": (f"Kiln is set to confirm before {gerund} a print, and "
                                         f"this panel can't confirm. Ask your agent to {verb} it.")}}
+    if isinstance(out, dict) and out.get("code") in _SENT_NOT_SHOWN:
+        # The command went out; the panel's polls say what the printer does with it.
+        return {"status": "accepted", "action": action, "message": str(out.get("message") or "")}
     if isinstance(out, dict) and out.get("success") is False:
         err = out.get("error")
         if isinstance(err, dict):

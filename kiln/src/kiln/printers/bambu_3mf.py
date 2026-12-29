@@ -2230,10 +2230,15 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
 ARCHIVE_NOT_READY = "PRINT_FILE_NOT_READY"
 
 
-def archive_refusal_words(name: str, problems: list[str]) -> str:
-    """What a person is told when *name* is not sent for *problems* (:func:`bambu_archive_problems`)."""
-    from kiln.quoted_text import fence
+def _named(name: str) -> str:
+    """A file's own name as a sentence may hold it: no folder, one line, no marks of its own."""
+    kept = "".join(ch for ch in os.path.basename(str(name)) if ch.isprintable() and ch not in "`\u27e6\u27e7")
+    return kept[:80] or "the file"
 
+
+def archive_refusal_words(name: str, problems: list[str], *, on_the_printer: bool = False) -> str:
+    """What a person is told when *name* is not sent for *problems* (:func:`bambu_archive_problems`),
+    or, *on_the_printer*, when a file already there is not started for them."""
     found = " ".join(problems)
     if "is not a readable 3MF archive" in found:
         why = "Kiln could not read it as a 3MF file"
@@ -2248,8 +2253,10 @@ def archive_refusal_words(name: str, problems: list[str]) -> str:
         if "weight reads 0.00" in found:
             lacks.append("it does not state the print's filament weight")
         why = " and ".join(lacks) or "the printer's screen could not show it"
+    if on_the_printer:
+        return f"Kiln did not start `{_named(name)}`: {why}."
     return (
-        f"Kiln did not send {fence(name)} to the printer: {why}. Ask Kiln to slice the model for this "
+        f"Kiln did not send `{_named(name)}` to the printer: {why}. Ask Kiln to slice the model for this "
         "printer (`slice_model`), then send the file it recommends."
     )
 

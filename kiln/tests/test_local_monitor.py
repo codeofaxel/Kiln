@@ -866,6 +866,20 @@ class TestTheControlVerbStandsFromInstall:
         _unwrap(self._call(mcp, {"action": "pause"}))
         assert calls[-1] == ("pause_print", {})
 
+    def test_a_command_sent_and_not_shown_yet_is_not_called_refused(self, monkeypatch):
+        from kiln import server
+        from kiln.printers import shown
+        from kiln.printers.base import CodedPrintResult
+
+        said = "Kiln sent the cancel, but the printer still says it is printing."
+        for action, tool, code in (("cancel", "cancel_print", shown.CODE_CANCEL_NOT_SHOWN), ("pause", "pause_print", shown.CODE_PAUSE_NOT_SHOWN)):
+            answer = CodedPrintResult(success=False, message=said, code=code).to_dict()
+            monkeypatch.setattr(server, tool, lambda answer=answer, **kw: answer)
+            mcp = _fastmcp()
+            assert local_monitor._register_control_verb(mcp)
+            out = _unwrap(self._call(mcp, {"action": action}))["kiln_monitor_control"]
+            assert out == {"status": "accepted", "action": action, "message": said}, out
+
     def test_a_refusal_keeps_the_tools_own_words(self, monkeypatch):
         from kiln import server
 

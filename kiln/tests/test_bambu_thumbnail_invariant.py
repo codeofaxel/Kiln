@@ -361,7 +361,8 @@ class TestStartByNameDoor:
         a = _fake_bambu(Path(orca_like(tmp_path)).read_bytes())
         r = a.start_print("orca.gcode.3mf")
         assert r.success is False, r.message
-        assert "plate_1_small.png" in r.message and a.impl_calls == []
+        assert "lacks a picture the printer's screen shows" in r.message and a.impl_calls == []
+        assert r.code == bambu_3mf.ARCHIVE_NOT_READY and "plate_1_small.png" not in r.message
         assert "delete_file" in r.message
 
     def test_a_completed_printer_copy_starts(self, tmp_path):
