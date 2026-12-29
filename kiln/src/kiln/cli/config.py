@@ -660,13 +660,22 @@ class _Identity:
         return "serial" if self.stated else "machine id"
 
 
+def _names_one_machine(machine_id: Any) -> str:
+    """*machine_id* as one that names a single machine, or ``""`` when a board
+    fills it in with nothing of its own ("0", "unknown")."""
+    from kiln.machine_repairs import usable_hardware_id
+
+    text = str(machine_id or "").strip()
+    return text if usable_hardware_id(text) else ""
+
+
 def _printer_identity(entry: dict[str, Any]) -> _Identity | None:
     """The id that names *entry*'s machine, or ``None``."""
     for key in _STATED_IDENTITY_KEYS:
         value = str(entry.get(key) or "").strip()
         if value:
             return _Identity(value.upper(), key, stated=True)
-    value = str(entry.get("machine_id") or "").strip()
+    value = _names_one_machine(entry.get("machine_id"))
     if value:
         return _Identity(value.upper(), str(entry.get("machine_id_source") or ""), stated=False)
     return None
@@ -690,7 +699,7 @@ def _identity_from_args(
         return _Identity(value.upper(), key, stated=True) if value else None
     if machine_identity is None:
         return None
-    value = str(machine_identity.value or "").strip()
+    value = _names_one_machine(machine_identity.value)
     if not value:
         return None
     return _Identity(value.upper(), str(machine_identity.source or ""), stated=False)
@@ -920,7 +929,7 @@ def _printer_entry(
     # The id Kiln read off the machine, for the types whose id the person
     # does not state.  Bambu and Elegoo carry theirs above.
     if printer_type not in ("bambu", "elegoo") and machine_identity is not None:
-        value = str(machine_identity.value or "").strip()
+        value = _names_one_machine(machine_identity.value)
         if value:
             entry["machine_id"] = value
             entry["machine_id_source"] = str(machine_identity.source or "")
@@ -1046,6 +1055,9 @@ def save_printer(
             logger.debug("machine identity read for %r failed", name, exc_info=True)
             machine_identity = None
 
+    if machine_identity is not None and not _names_one_machine(machine_identity.value):
+        machine_identity = None
+
     identity = _identity_from_args(printer_type, serial, machine_identity)
     existing = _judge_existing_printer(name, printers, printer_type, identity, host)
 
@@ -1069,6 +1081,9 @@ def save_printer(
     if existing is not None:
         match = _match_saved_printer(name, printers, existing, cleaned_host, identity)
         base = match.entry
+        if not _names_one_machine(base.get("machine_id")):
+            for key in _MACHINE_ID_KEYS:
+                base.pop(key, None)
         if any(key in entry for key in _CAMERA_KEYS):
             for key in (*_CAMERA_KEYS, CAMERA_KEPT_FIELD):
                 base.pop(key, None)

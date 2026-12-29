@@ -1411,6 +1411,15 @@ class TestReadMachineIdentity:
         with mock.patch.object(adapter._session, "request", return_value=resp):
             assert adapter.read_machine_identity() is None
 
+    @pytest.mark.parametrize("nothing", ["0", "0000000000000000", "unknown"])
+    def test_a_serial_a_board_fills_in_with_nothing_reaches_no_setup_door(self, nothing) -> None:
+        from kiln.printers.base import read_machine_identity_bounded
+
+        adapter = _adapter()
+        resp = _mock_response(json_data={"result": {"system_info": {"cpu_info": {"serial_number": nothing}}}})
+        with mock.patch.object(adapter._session, "request", return_value=resp):
+            assert read_machine_identity_bounded(adapter.read_machine_identity) is None
+
     def test_an_unreachable_host_is_none_not_an_error(self) -> None:
         adapter = _adapter()
         with mock.patch.object(adapter._session, "request", side_effect=requests.ConnectionError("down")):
