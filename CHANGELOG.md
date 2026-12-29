@@ -41,6 +41,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **A Creality or USB printer that is off shows as offline in your printer list, instead of the whole list failing.**
 - **A file whose parts state their own colors is shown in those colors.**
 - **A design you rename from your computer keeps its new name the next time it goes to your account.**
+- **Find my printers finds Klipper printers on your network, Creality included.**
 
 ### Security
 - **A camera reached over the internet must prove whose it is.**
