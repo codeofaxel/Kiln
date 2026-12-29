@@ -225,6 +225,14 @@ class TestAPrinterThatDoesNotSay:
         assert "the printer's own screen" in answer["error"]["message"]
 
     @pytest.mark.parametrize("tool", TOOLS)
+    def test_whatever_its_firmware_calls_the_box(self, turned_on, ask, tool):
+        printer = turned_on(None, also={"cfs": {}})
+        printer.unread = "cfs"
+        answer = ask(tool, printer, temperature=210)
+        assert answer["success"] is False and printer.told == []
+        assert "did not say whether a filament box is on it" in answer["error"]["message"]
+
+    @pytest.mark.parametrize("tool", TOOLS)
     @pytest.mark.parametrize("saved_as", ["creality", "moonraker"])
     def test_nor_is_a_printer_that_lists_nothing(self, turned_on, ask, tool, saved_as):
         printer = turned_on(SPOOLS_IN_IT)

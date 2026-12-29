@@ -34,7 +34,7 @@ from kiln.printers.base import (
     delegate_outcome_lifecycle,
 )
 from kiln.printers.command_verdict import CommandVerdict
-from kiln.printers.moonraker import _BOX_FEEDS_IT, MoonrakerAdapter
+from kiln.printers.moonraker import _BOX_FEEDS_IT, _BOX_NOT_READ, MoonrakerAdapter
 
 _MOONRAKER_PROBE_PATH = "/server/info"
 _DEFAULT_CREALITY_MOONRAKER_PORTS: tuple[int, ...] = (7125, 80, 4408)
@@ -1035,7 +1035,10 @@ class CrealityAdapter(PrinterAdapter):
         """What a person is told where its Klipper link, or this printer's own reading, sees a filament box on it."""
         if by_itself := self._backend._done_by_the_printer(action):
             return by_itself
-        return _BOX_FEEDS_IT[action] if self.get_cfs_status()["detected"] else None
+        cfs = self.get_cfs_status()
+        if cfs["candidate_objects"] and not cfs["raw_status"]:
+            raise PrinterError(_BOX_NOT_READ)
+        return _BOX_FEEDS_IT[action] if cfs["detected"] else None
 
     def _load_filament_impl(self, plan: FilamentOpPlan) -> FilamentOpResult:
         return self._backend._load_filament_impl(plan)
