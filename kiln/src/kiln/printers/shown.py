@@ -87,6 +87,15 @@ def _reading(adapter: Any, left: float) -> PrinterStatus | None:
     return status if isinstance(status, PrinterStatus) else None
 
 
+#: Readings that say no print is running, for a watch that waits on a late pause.
+NO_PRINT = _NO_PRINT
+
+
+def reading(adapter: Any, seconds: float) -> PrinterStatus | None:
+    """What the printer is doing now, as a look that changes no record; ``None`` when unread."""
+    return _reading(adapter, seconds)
+
+
 def _looks(adapter: Any, seconds: float, before: float) -> Iterator[PrinterStatus | None]:
     """A reading every :data:`SHOWS_EVERY_S` for *seconds*, never past
     *before* (monotonic), and one reading at least."""
