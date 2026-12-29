@@ -204,7 +204,7 @@ class TestAPrinterThatCountsItsLayersAndHasBegunNone:
         runner.stop(run)
 
         assert run.applied == [(1, 100), (6, 140), (11, 80)]
-        assert [line for line in board.sent if line.startswith("M220")] == ["M220 S100", "M220 S140", "M220 S80"]
+        assert [line for line in board.sent if line.startswith("M220")][:3] == ["M220 S100", "M220 S140", "M220 S80"]
 
     def test_kiln_chooses_none_yet_and_says_when_to_ask_again(self, heating, door, monkeypatch) -> None:
         from kiln import _pro_speed_plan_bridge as bridge
@@ -241,8 +241,8 @@ class TestAPrinterThatSaysItsLayer:
         run.thread.join(timeout=30)
 
         assert not run.thread.is_alive()
-        assert "can no longer tell which layer" in run.ended and "the printer keeps the last one" in run.ended
-        assert printer.sent == ["M220 S100", "M220 S140"]
+        assert "can no longer tell which layer" in run.ended and "sets no more speeds" in run.ended
+        assert printer.sent == ["M220 S100", "M220 S140", "M220 S100"] and "go back to 100%" in run.speed.said
 
     def test_a_layer_missing_for_a_moment_ends_nothing(self) -> None:
         printer = _Printer([1, 1, None, None, 6, None, 11, 11])  # the first read is the start's own
@@ -254,7 +254,7 @@ class TestAPrinterThatSaysItsLayer:
             limit -= 0.01
         runner.stop(run)
 
-        assert printer.sent == ["M220 S100", "M220 S140", "M220 S80"] and run.ended == "stopped"
+        assert printer.sent[:3] == ["M220 S100", "M220 S140", "M220 S80"] and run.ended == "stopped"
 
 
 def test_a_printer_with_neither_presets_nor_gcode_takes_no_speed() -> None:

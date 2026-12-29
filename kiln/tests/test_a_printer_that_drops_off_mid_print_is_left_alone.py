@@ -185,6 +185,32 @@ def the_speed_by_layer(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[
     return {}
 
 
+def in_a_step(clock: Clock, wait: Callable[..., bool] | None = None) -> speed_schedule_runner.RunState:
+    """A schedule whose slower speed is on the printer, in the middle of that step."""
+    stop = looks(clock)
+    stop.wait = wait or stop.wait
+    return speed_schedule_runner.RunState(
+        segments=speed_schedule_runner.parse_segments([{"from_layer": 1, "to_layer": 90, "speed_percent": 60}]),
+        printer_name="voron", stop=stop, active_segment=0, speed=speed_schedule_runner.PrinterSpeed(on_it=60, own={60}),
+    )
+
+
+def the_speed_given_back(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
+    """The speed a step left on the printer, given back once its print has ended and not before."""
+    def wait(timeout: float | None = None) -> bool:
+        clock.now += timeout or 0.0
+        assert printer.told == [], "the print was still going"
+        return False
+
+    printer.job = JobProgress(file_name="part.gcode", completion=40.0, current_layer=60)
+    printer.days.append(FINISHED)
+    run = in_a_step(clock, wait)
+    speed_schedule_runner._loop(run, lambda: printer, EVERY_S)
+    assert (run.ended, printer.told) == ("the print ended", ["gcode ['M220 S100']"])
+    printer.told.clear()
+    return {}
+
+
 def the_first_layer_watch(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
     policy = print_monitor.MonitorPolicy(
         first_layer_delay_seconds=int(EVERY_S), first_layer_check_count=len(printer.days),
@@ -212,6 +238,7 @@ def kiln_wait(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]
 ACT_ALONE: dict[str, Callable[..., dict[str, Any]]] = {
     "watch_print": the_print_watch, "health watch": the_health_watch, "safety stop": the_safety_stop,
     "idle heaters": the_idle_heaters, "queue": the_queue, "warm bed": the_warm_bed, "speed by layer": the_speed_by_layer,
+    "speed given back": the_speed_given_back,
 }
 WATCH_ALONE: dict[str, Callable[..., dict[str, Any]]] = {
     "first layer": the_first_layer_watch, "first layer by camera": the_first_layer_watch_by_camera, "kiln wait": kiln_wait,
@@ -480,6 +507,13 @@ def the_speed_by_layer_after_it(printer: APrinterDay, clock: Clock, monkeypatch)
     return {}
 
 
+def the_speed_given_back_after_it(printer: APrinterDay, clock: Clock, monkeypatch) -> dict[str, Any]:
+    run = in_a_step(clock)
+    speed_schedule_runner._loop(run, lambda: printer, EVERY_S)
+    assert "different print" in run.ended and "changed nothing on it" in run.speed.said
+    return {}
+
+
 FIRST, NEXT = "part.gcode", "vase.gcode"
 #: How the next print comes to be on the printer with Kiln none the wiser.
 TAKES_ITS_PLACE = {
@@ -496,7 +530,10 @@ def test_what_was_asked_for_one_print_never_reaches_the_next(place: str, next_is
         *[on(FIRST, 60.0 + n, layer=10 + n, doing=doing) for n in range(3)], *TAKES_ITS_PLACE[how],
         *[on(NEXT, percent, layer=60, doing=PAUSED if next_is == "paused" else PRINTING) for percent in (1.0, 2.0, 92.0, 95.0)],
     )
-    after_it = {"queue": the_queue_after_it, "warm bed": the_warm_bed_after_it, "speed by layer": the_speed_by_layer_after_it}
+    after_it = {
+        "queue": the_queue_after_it, "warm bed": the_warm_bed_after_it, "speed by layer": the_speed_by_layer_after_it,
+        "speed given back": the_speed_given_back_after_it,
+    }
     said = (ACT_ALONE | WATCH_ALONE | after_it)[place](printer, clock, monkeypatch)
     assert [what for file, what in printer.told_about if file == NEXT] == []
     if "outcome" in said and not place.startswith("first layer"):      # that watch says what it saw, never how a print ended
@@ -639,7 +676,8 @@ NOBODY_ASKED = {
     "print_watchdog.py::PrintWatchdog._command_stop": "safety stop",
     "scheduler.py::JobScheduler.tick": "queue",
     "server.py::_PauseKeepAlive._reassert": "warm bed",
-    "speed_schedule_runner.py::_tick": "speed by layer",
+    "speed_schedule_runner.py::PrinterSpeed.set": "speed by layer",
+    "speed_schedule_runner.py::_not_taken": "speed given back",
     # It starts a file only on a printer that says it is idle.
     "cli/main.py::ingest_watch_cmd._dispatch_pending": "",
     # A stop button or a door switch says stop, whatever the printer reads.

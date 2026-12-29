@@ -19,6 +19,13 @@ the layer of, are refused before anything is said to run
 schedule ended, with the reason.  A printer that counts its layers itself has
 none to say before the first one begins, and is waited for.
 
+A step's speed is for its own layers.  After the last of them, and when the
+schedule or its print ends, however it ends, the printer goes back to the
+speed it was at before (:class:`PrinterSpeed`).  A speed that something else
+sets in between is left as it is and ends the schedule, and nothing is sent
+to a printer that is on another print, or after an emergency stop
+(:func:`_kept_from`).
+
 A schedule asked for just after Kiln starts a print begins once the printer
 shows that print, as Kiln's record of the start names it, or is refused with
 the reason (:func:`wait_for_its_print`).  A printer still getting ready is
@@ -32,6 +39,7 @@ otherwise as the standard feedrate command.  The adapter's own gates
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import threading
 import time
@@ -40,7 +48,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiln import plain_words as _plain_words
-from kiln.printers.base import PRINT_OVER_STATES, UNREACHABLE_STATES, PrinterError, PrinterStatus
+from kiln.auto_record_hook import cancel_intent_pending
+from kiln.printers.base import (
+    PRINT_OVER_STATES,
+    UNREACHABLE_STATES,
+    JobResult,
+    PrinterError,
+    PrinterStatus,
+    emergency_stopped,
+    outcome_printer_name,
+)
 from kiln.printers.job_identity import DIFFERENT, OUT_OF_SIGHT_S, SeenAs
 from kiln.printers.progress_motion import normalize_job_label
 from kiln.quoted_text import fence
@@ -49,6 +66,13 @@ logger = logging.getLogger(__name__)
 
 #: How often the printer is asked which layer it is on.
 POLL_INTERVAL_S = 5.0
+#: How long a printer is given to say it is back at the speed it was at.
+PUT_BACK_LOOK_S = 5.0
+#: How long an emergency stop sent by another Kiln process may take to be on
+#: record once the print it ended is over.
+STOP_ON_RECORD_S = 10.0
+#: The sliced speed, as a percentage.
+SLICED = 100
 #: Presets a Bambu printer takes, by the percentage each stands for.
 _BAMBU_PRESETS = ((50, "silent"), (100, "standard"), (124, "sport"), (166, "ludicrous"))
 PRESET_PERCENT = {name: pct for pct, name in _BAMBU_PRESETS}
@@ -121,6 +145,117 @@ class Segment:
 
 
 @dataclass
+class PrinterSpeed:
+    """The printer's speed as a schedule found it, sets it and gives it back."""
+
+    before: int | None = None  # what the printer said it was at before the schedule changed it
+    on_it: int | None = None  # the schedule's own speed, on the printer as far as Kiln knows
+    shown: bool = False  # the printer has said it is at that speed
+    own: set[int] = field(default_factory=set)  # every speed the schedule has set
+    theirs: bool = False  # something else has set the speed since
+    let_go: bool = False  # nobody waits for the schedule any more: it sends nothing
+    since: float = field(default_factory=time.monotonic)  # an emergency stop sent after this ends the schedule
+    said: str | None = None  # what became of the speed after the last step
+
+    @property
+    def to(self) -> int:
+        """The speed to go back to: the sliced one when the printer never said."""
+        return self.before or SLICED
+
+    def set(self, adapter: Any, percent: int) -> Any:
+        """Set a step's speed and return the printer's verdict."""
+        from kiln.live_speed_floor import collect
+
+        if self.on_it is None:
+            self.before = speed_now(adapter)
+        _keep_from_a_stopped_printer(adapter, self.since)
+        actual = PRESET_PERCENT[nearest_preset(percent)] if takes_presets(adapter) else percent
+        verdict = None  # as it stays when the answer is lost: the printer may have taken it
+        try:
+            with collect() as judged:
+                verdict = set_speed(adapter, percent)
+            actual = next((judgement.allowed for judgement in judged if judgement.lowered), actual)
+        finally:
+            if getattr(verdict, "ok", True) is not False:
+                self.on_it, self.shown, self.said = actual, speed_now(adapter) == actual, None
+                self.own.add(actual)
+        return verdict
+
+    def look(self, adapter: Any) -> None:
+        """Note, once, that the printer says it is at the speed set."""
+        if self.on_it is not None and not self.shown:
+            self.shown = speed_now(adapter) == self.on_it
+
+    def is_theirs(self, adapter: Any, now: int | None) -> bool:
+        """Whether *now*, what the printer says it is at, was set by something
+        else; it is left at that."""
+        if self.on_it is None or now is None or now == self.on_it:
+            return False
+        if not self.shown and now in self.own | {self.to}:
+            return False  # the last speed set has yet to show
+        self.on_it, self.theirs = None, True
+        self.said = (
+            "The printer's speed was changed while the schedule ran, by a person or by the file it is printing, so Kiln "
+            f"left it at {_called(adapter, now)}."
+        )
+        return True
+
+    def give_back(self, adapter: Any) -> bool:
+        """Put the printer back to the speed it was at, unless something else
+        has set one since.  ``True`` when nothing is left to do."""
+        now, why = speed_now(adapter) if self.on_it is not None else None, None
+        if self.on_it is None or (now is None and self.on_it == self.to):
+            self.on_it = None
+            return True
+        if now != self.to or not (self.shown or self.on_it == self.to):
+            if self.is_theirs(adapter, now):
+                return True
+            if self.let_go:
+                return False
+            why = _not_taken(adapter, self.to, self.since)
+            now = _once_it_shows(adapter, self.to)
+        if now == self.to:
+            self.said = f"The printer's speed is back at {_called(adapter, now)}, " + (
+                "what it was before the schedule." if self.before else "the normal speed."
+            )
+        elif why is None and now is None:
+            self.said = (
+                f"Kiln told the printer to go back to {_called(adapter, self.to)}, but can't confirm that it did, "
+                f"because this printer doesn't say its speed. {_by_hand(adapter, self.to)}"
+            )
+        else:
+            self.not_given_back(adapter, why or f"it still says {_called(adapter, now)}")
+            return False
+        self.on_it = None
+        return True
+
+    def not_given_back(self, adapter: Any, why: str) -> None:
+        """Say that the schedule's speed may still be on the printer, and *why*."""
+        self.said = (
+            f"Kiln couldn't put the printer's speed back to {_called(adapter, self.to)}: {why}. It may still be at "
+            f"{_called(adapter, self.on_it or self.to)}. {_by_hand(adapter, self.to)}"
+        )
+
+    def leave_to_another_print(self, adapter: Any) -> None:
+        """Send nothing, and say what the print now on the printer may run at."""
+        if self.on_it is None:
+            return
+        self.said = "The printer is on another print now, so Kiln changed nothing on it."
+        if self.on_it != self.to and speed_now(adapter) in (None, self.on_it):
+            self.said += (
+                f" The last speed the schedule set, {_called(adapter, self.on_it)}, may still be on. "
+                f"{_by_hand(adapter, self.to)}"
+            )
+        self.on_it = None
+
+    def follow(self, earlier: PrinterSpeed, adapter: Any) -> None:
+        """Take on the speed an *earlier* schedule could not give back, while
+        the printer is still at it."""
+        if earlier.on_it is not None and speed_now(adapter) in (None, earlier.on_it):
+            self.before, self.on_it, self.own = earlier.before, earlier.on_it, set(earlier.own)
+
+
+@dataclass
 class RunState:
     """What a running schedule has done so far, readable while it runs."""
 
@@ -133,6 +268,8 @@ class RunState:
     past_the_melt_limit: bool = False
     applied: list[tuple[int, int]] = field(default_factory=list)  # (layer, percent)
     active_segment: int | None = None
+    speed: PrinterSpeed = field(default_factory=PrinterSpeed)
+    stop_asked_before: bool = False  # a stop asked for before this run was made may still read as on its way
     error: str | None = None
     out_of_reach_since: float | None = None  # monotonic time the printer stopped answering
     layer_seen: bool = False  # the print has been on a layer Kiln knew
@@ -147,6 +284,7 @@ class RunState:
             "segments": [s.__dict__ for s in self.segments],
             "applied": [{"layer": layer, "speed_percent": pct} for layer, pct in self.applied],
             "active_segment": self.active_segment,
+            "speed_after": self.speed.said,
             "error": self.error,
             "ended": self.ended,
             "running": self.thread is not None and self.thread.is_alive(),
@@ -255,6 +393,97 @@ def set_speed(adapter: Any, percent: int) -> Any:
     return adapter.send_gcode([f"M220 S{percent}"])
 
 
+def speed_now(adapter: Any) -> int | None:
+    """The speed *adapter*'s printer says it is at, as a percentage of the
+    sliced speed, or ``None`` when it does not say."""
+    make = type(adapter).__name__.lower()
+    try:
+        if make.startswith("bambu"):
+            return PRESET_PERCENT.get(adapter.get_speed_profile()["name"])
+        if make.startswith("duet"):
+            return round(float(adapter.read_status_value({"key": "move.speedFactor"})) * 100) or None
+    except Exception:  # noqa: BLE001 -- a speed that cannot be read is not known
+        logger.debug("the printer's speed was not read", exc_info=True)
+    return None
+
+
+def _once_it_shows(adapter: Any, percent: int) -> int | None:
+    """The speed the printer says it is at, looked at until that is *percent*
+    or :data:`PUT_BACK_LOOK_S` have gone by."""
+    asked = time.monotonic()
+    while (now := speed_now(adapter)) not in (None, percent) and time.monotonic() - asked < PUT_BACK_LOOK_S:
+        time.sleep(0.25)
+    return now
+
+
+def _cut_short(adapter: Any, state: Any) -> bool:
+    """Whether *state* shows a print that is over and did not finish, on a
+    printer that never says an emergency stop ended it (a Bambu)."""
+    return (
+        takes_presets(adapter) and _word(state) in _ENDED
+        and getattr(state, "last_job_result", None) is not JobResult.COMPLETED
+    )
+
+
+def _kept_from(adapter: Any, since: float, state: Any) -> str | None:
+    """Why nothing may be sent to the printer, whose reading is *state*, to
+    follow a colon in a sentence: it was sent an emergency stop, confirmed or
+    not, by this process after *since* or by any Kiln process that has one on
+    record, or its reading shows one halted it.  ``None`` when it may be."""
+    from kiln.emergency import get_emergency_coordinator
+    from kiln.emergency_start import start_refusal
+
+    sent = getattr(adapter, "_emergency_sent_at", None)
+    if (isinstance(sent, float) and sent > since) or emergency_stopped(state) or start_refusal(adapter) is not None:
+        return "the printer was stopped with the emergency stop, so Kiln sends it nothing"
+    if _cut_short(adapter, state) and not getattr(get_emergency_coordinator(), "_persist_enabled", True):
+        return "the print was cut short and Kiln can't tell whether an emergency stop did it, so it sends nothing"
+    return None
+
+
+def _being_stopped(run: RunState, adapter: Any) -> bool:
+    """Whether a stop some Kiln process asked for since *run* was made is on
+    its way to the printer: a cancel, or an emergency stop that is not on
+    record yet."""
+    return not run.stop_asked_before and cancel_intent_pending(outcome_printer_name(adapter))
+
+
+def _keep_from_a_stopped_printer(adapter: Any, since: float) -> None:
+    """Raise :class:`~kiln.printers.base.PrinterError`, with why, when nothing
+    may be sent to the printer (:func:`_kept_from`).  Called right before a
+    speed is sent."""
+    why = _kept_from(adapter, since, adapter.get_state())
+    if why is not None:
+        raise PrinterError(why)
+
+
+def _not_taken(adapter: Any, percent: int, since: float) -> str | None:
+    """Send *percent*, which the printer was at before, exactly as it was:
+    ``None``, or why it was not taken, to follow a colon in a sentence."""
+    from kiln.live_speed_floor import past_the_melt_limit
+
+    try:
+        _keep_from_a_stopped_printer(adapter, since)
+        with past_the_melt_limit():
+            verdict = set_speed(adapter, percent)
+    except Exception as exc:  # noqa: BLE001 -- said to the person
+        return _plain_words.said(exc)
+    return "the printer refused it" if getattr(verdict, "ok", True) is False else None
+
+
+def _called(adapter: Any, percent: int) -> str:
+    """*percent* as a person finds it on this printer."""
+    return f"{nearest_preset(percent).capitalize()} ({percent}%)" if takes_presets(adapter) else f"{percent}%"
+
+
+def _by_hand(adapter: Any, percent: int) -> str:
+    """How a person sets *percent* at this printer."""
+    if takes_presets(adapter):
+        name = nearest_preset(percent).capitalize()
+        return f"To set it yourself, choose {name} as the print speed on the printer's screen or in its app."
+    return f"To set it yourself, set the print speed to {percent}% on the printer's screen or web page."
+
+
 def floor_schedule(
     adapter: Any, schedule: Any, *, past_the_melt_limit: bool = False,
 ) -> tuple[list[dict[str, int]], list[Any]]:
@@ -287,10 +516,13 @@ def floor_schedule(
     return out, judgements
 
 
-def _state_word(adapter: Any) -> str:
-    state = adapter.get_state()
+def _word(state: Any) -> str:
     status = getattr(state, "effective_state", None) or getattr(state, "state", None)
     return str(getattr(status, "value", status) or "unknown")
+
+
+def _state_word(adapter: Any) -> str:
+    return _word(adapter.get_state())
 
 
 def _just_started(adapter: Any) -> tuple[str, float] | None:
@@ -376,7 +608,7 @@ def _given_up(run: RunState) -> bool:
         run.out_of_reach_since = now
     if now - run.out_of_reach_since < OUT_OF_REACH_LIMIT_S:
         return False
-    run.ended = "Kiln could not reach the printer for two hours, so a print still going keeps the last speed set"
+    run.ended = "Kiln could not reach the printer for two hours"
     return True
 
 
@@ -388,19 +620,30 @@ def _lost_its_layer(run: RunState) -> bool:
         run.layer_unknown_since = now
     if not run.layer_seen or now - run.layer_unknown_since < LAYER_UNKNOWN_LIMIT_S:
         return False
-    run.ended = (
-        "Kiln can no longer tell which layer the print is on, so it sets no more speeds and the printer keeps the "
-        "last one"
-    )
+    run.ended = "Kiln can no longer tell which layer the print is on, so it sets no more speeds"
     return True
+
+
+def _taken_over(run: RunState) -> bool:
+    """``True``, with why, once something else has set the printer's speed."""
+    if run.speed.theirs:
+        run.ended = (
+            "the printer's speed was changed by something other than this schedule, so Kiln sets no more speeds; to "
+            "set speeds on this print again, start a schedule again"
+        )
+    return run.speed.theirs
 
 
 def _tick(run: RunState, adapter: Any) -> bool:
     """One poll -- one state read, one job read: ``False`` when the run is over."""
-    word = _state_word(adapter)
+    state = adapter.get_state()
+    word = _word(state)
     if word in _OUT_OF_REACH:
         run.layer_unknown_since = None  # counted over looks the printer answers
         return not _given_up(run)
+    run.ended = _kept_from(adapter, run.speed.since, state)
+    if run.ended is not None:
+        return False
     if word in _ENDED:
         run.ended = "the print ended"
         return False
@@ -411,31 +654,39 @@ def _tick(run: RunState, adapter: Any) -> bool:
             "the printer shows a different print from the one this schedule was started on, so Kiln sets no more "
             "speeds; to set speeds on the print it shows now, start a schedule again"
         )
+        run.speed.leave_to_another_print(adapter)
         return False
     if run.watching.compare(job) == DIFFERENT:
         return True  # another name, and nothing yet to say whose: no speed is set on it
-    if word == PrinterStatus.BUSY.value:
-        return True  # still getting ready: no speed is sent
+    if word == PrinterStatus.BUSY.value or _being_stopped(run, adapter):
+        return True  # still getting ready, or being stopped: no speed is sent
     layer = getattr(job, "current_layer", None)
     if layer is None:
         return not _lost_its_layer(run)
     run.layer_seen, run.layer_unknown_since = True, None
     index = segment_for(run.segments, int(layer))
     if index is None:
-        return True
+        run.active_segment = None
+        run.speed.give_back(adapter)
+        return not _taken_over(run)
     segment = run.segments[index]
     if index == run.active_segment:
+        run.speed.look(adapter)
         if segment.speed_percent < 100:
             from kiln.report_clock import changed
 
             changed(adapter)  # noted for the next report
         return True
+    if run.speed.on_it is not None and run.speed.is_theirs(adapter, speed_now(adapter)):
+        return not _taken_over(run)
+    if run.speed.let_go:
+        return False
     percent = segment.speed_percent
     try:
         from kiln.live_speed_floor import judging_layers, past_the_melt_limit
 
         with judging_layers(segment.from_layer, segment.to_layer), past_the_melt_limit(run.past_the_melt_limit):
-            verdict = set_speed(adapter, percent)
+            verdict = run.speed.set(adapter, percent)
     except Exception as exc:  # noqa: BLE001 — said, and the next poll tries the next segment
         run.error = f"Kiln couldn't set the speed to {percent}% at layer {layer}: {_plain_words.said(exc)}."
         return True
@@ -460,6 +711,60 @@ def _loop(run: RunState, resolve: Callable[[], Any], poll_s: float) -> None:
         run.stop.wait(poll_s)
     if run.ended is None:
         run.ended = "stopped" if run.stop.is_set() else run.error or "stopped"
+    _wait_for_a_stop_on_record(run, resolve)
+    _give_back(run, resolve)
+
+
+def _wait_for_a_stop_on_record(run: RunState, resolve: Callable[[], Any]) -> None:
+    """While the printer is :func:`_being_stopped`, and after a print that was
+    :func:`_cut_short`, wait up to :data:`STOP_ON_RECORD_S` for the emergency
+    stop that may be behind it to be on record: another Kiln process puts it
+    there once it has been sent."""
+    until = time.monotonic() + STOP_ON_RECORD_S
+    with contextlib.suppress(Exception):  # read again, and said, as the speed is given back
+        while run.speed.on_it is not None and time.monotonic() < until:
+            adapter = resolve()
+            state = adapter.get_state()
+            if _kept_from(adapter, run.speed.since, state) is not None:
+                return
+            if not _being_stopped(run, adapter) and not _cut_short(adapter, state):
+                return
+            time.sleep(0.25)
+
+
+def _give_back(run: RunState, resolve: Callable[[], Any]) -> None:
+    """The end of *run*: the printer goes back to the speed it was at, unless
+    it was sent an emergency stop, is on another print or can't be reached,
+    and that is said.  Which print is on it is read again before each of the
+    two tries."""
+    adapter = None
+    for _try in range(2):
+        if run.speed.on_it is None:
+            return
+        try:
+            adapter = resolve()
+            state = adapter.get_state()
+            word = _word(state)
+            if word in _OUT_OF_REACH:
+                run.speed.not_given_back(adapter, "the printer isn't answering")
+                return
+            why = _kept_from(adapter, run.speed.since, state)
+            if why is not None and speed_now(adapter) != run.speed.to:
+                run.speed.not_given_back(adapter, why)
+                return
+            if _on_another_print(run, adapter.get_job(), over=word in _ENDED):
+                run.speed.leave_to_another_print(adapter)
+            else:
+                run.speed.give_back(adapter)
+        except Exception as exc:  # noqa: BLE001 -- said to the person
+            run.speed.not_given_back(adapter, _plain_words.said(exc))
+
+
+def _on_another_print(run: RunState, job: Any, *, over: bool) -> bool:
+    """Whether *job* is not the print *run* was started on: another name or
+    number, or, on a printer that is not done, the same file well behind."""
+    watching = run.watching
+    return watching.compare(job) == DIFFERENT or (not over and watching.moved_on(job, unseen_for=OUT_OF_SIGHT_S))
 
 
 def ready(
@@ -469,10 +774,18 @@ def ready(
     returns shows at this moment, which for one Kiln has just started is that
     print (:func:`wait_for_its_print`).  Nothing is sent until it is begun
     (:func:`begin`).  Refuses (``ScheduleRefused``) a schedule that is not
-    well formed, a printer that is not printing now, a print that is at its
-    end and one no schedule can pace (:func:`on_its_layer`)."""
+    well formed, a printer whose emergency stop has not been cleared, one that
+    is not printing now, a print that is at its end and one no schedule can
+    pace (:func:`on_its_layer`)."""
+    from kiln.emergency_start import start_refusal
+
     segments = parse_segments(schedule)
     adapter = resolve()
+    if start_refusal(adapter) is not None:
+        raise ScheduleRefused(
+            "The printer was stopped with the emergency stop and the stop has not been cleared, so Kiln sends it no "
+            "speed. Check the printer, clear the stop with `clear_emergency_stop`, then ask again."
+        )
     shown = wait_for_its_print(adapter)
     if shown is None:
         if _state_word(adapter) in _ENDED | _OUT_OF_REACH:
@@ -488,6 +801,7 @@ def ready(
     run = RunState(
         segments=segments, printer_name=printer_name, past_the_melt_limit=bool(past_the_melt_limit),
         print_name=next(iter(getattr(job, "print_names", None) or ()), file),
+        stop_asked_before=cancel_intent_pending(outcome_printer_name(adapter)),
     )
     run.watching.remember(job)
     return run
@@ -520,12 +834,18 @@ def start(
     return begin(run, resolve, poll_s=poll_s)
 
 
-def stop(run: RunState, *, timeout_s: float = 10.0) -> None:
-    """Stop *run* and wait for its thread.  The printer stays at the last
-    speed set; nothing is sent."""
+def stop(run: RunState, *, timeout_s: float = 30.0) -> None:
+    """Stop *run* and wait for its thread, which gives the printer's speed
+    back first.  ``run.speed.said`` says what became of it."""
     run.stop.set()
     if run.thread is not None and run.thread.is_alive():
         run.thread.join(timeout=timeout_s)
+        if run.thread.is_alive():
+            run.speed.let_go = True
+            run.speed.said = (
+                "The printer is taking too long to answer, so Kiln can't confirm that its speed is back to what it "
+                "was. Check the print speed at the printer."
+            )
 
 
 __all__ = [
@@ -536,6 +856,7 @@ __all__ = [
     "NOT_SHOWN_YET",
     "POLL_INTERVAL_S",
     "PRESET_PERCENT",
+    "PrinterSpeed",
     "RunState",
     "ScheduleRefused",
     "Segment",
@@ -546,6 +867,7 @@ __all__ = [
     "ready",
     "segment_for",
     "set_speed",
+    "speed_now",
     "start",
     "stop",
     "takes_presets",

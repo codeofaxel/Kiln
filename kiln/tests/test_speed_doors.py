@@ -113,7 +113,7 @@ class TestRunSpeedSchedule:
         status = server.run_speed_schedule(printer_name="voron", action="status")
         assert status["active"] is True and status["applied"] == [{"layer": 3, "speed_percent": 100}]
         stopped = server.run_speed_schedule(printer_name="voron", action="stop")
-        assert stopped["active"] is False and "last speed" in stopped["message"]
+        assert stopped["active"] is False and "left the speed as it was" in stopped["message"]
         assert server.run_speed_schedule(printer_name="voron", action="status")["active"] is False
         assert printer.sent == ["M220 S100"]
 
@@ -228,7 +228,7 @@ class TestAScheduleAskedForRightAfterAStart:
         assert older["error"]["code"] == "SPEED_SCHEDULE_CALLED_OFF" and older["error"]["retryable"] is False
         _until(lambda: printer.sent)
         assert "stopped" in server.run_speed_schedule(action="stop")["message"]
-        assert running() == [] and server._speed_schedule_runs == {} and printer.sent == ["M220 S90"]
+        assert running() == [] and server._speed_schedule_runs == {} and printer.sent == ["M220 S90", "M220 S100"]
 
     def test_asked_how_it_is_going_while_it_waits_the_reply_says_what_for(self, just_started):
         told, malformed = [], [{"from_layer": 5, "to_layer": 1, "speed_percent": 100}]

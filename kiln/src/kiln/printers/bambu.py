@@ -2194,6 +2194,7 @@ class BambuAdapter(PrinterAdapter):
         self._confirm_window_s: float | None = None
         self._gcode_state_time: float = 0.0
         self._stop_sent_at: float = 0.0
+        self._emergency_sent_at: float = 0.0
         self._tool_slot_start_sent_at: float = 0.0
         self._cadence = TelemetryCadence()
         self._last_forced_refresh: float = 0.0
@@ -6248,7 +6249,7 @@ class BambuAdapter(PrinterAdapter):
 
     def emergency_stop(self) -> PrintResult:
         """Stop the job, cut both heaters, send M112 -- then read back whether it landed."""
-        self._stop_sent_at = time.monotonic()
+        self._stop_sent_at = self._emergency_sent_at = time.monotonic()
         try:
             sent = self._stamp_before_send().at
         except Exception as exc:  # noqa: BLE001 — every command below is still attempted

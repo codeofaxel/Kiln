@@ -15450,7 +15450,7 @@ def _stop_speed_schedule(printer: str) -> dict[str, Any]:
             if _speed_schedule_runs.get(printer) is run:
                 del _speed_schedule_runs[printer]
         out |= run.to_dict()
-        said.append("Speed schedule stopped. The printer stays at the last speed set.")
+        said.append(f"Speed schedule stopped. {run.speed.said or 'It left the speed as it was.'}")
     if ask is not None:
         said.append(f"The speed schedule that was {doing} is canceled. It changed no speed.")
     if said:
@@ -15477,7 +15477,7 @@ def _ask_for_speed_schedule(printer: str) -> Any:
 
 def _begin_speed_schedule(printer: str, ask: Any, run: Any, resolve: Callable[[], Any]) -> None:
     """Begin *run*, which *ask* asked for, as the one schedule on *printer*.
-    The one running there is over first.  Raises
+    The one running there is over first, and has given the speed back.  Raises
     :class:`kiln.speed_schedule_runner.CalledOff`, beginning nothing, when a
     stop or a newer ask has come in since."""
     from kiln import speed_schedule_runner as runner
@@ -15486,6 +15486,7 @@ def _begin_speed_schedule(printer: str, ask: Any, run: Any, resolve: Callable[[]
     if running is not None:
         ask.raise_if_called_off()
         runner.stop(running)
+        run.speed.follow(running.speed, resolve())
     with _speed_schedule_lock:
         ask.raise_if_called_off()
         _speed_schedule_runs[printer] = runner.begin(run, resolve)
@@ -15518,7 +15519,8 @@ def run_speed_schedule(
     the printer is asked which layer it is on every few seconds and each
     segment's speed is set once, as the print reaches it.  It stops on its
     own when the print ends, when the printer is found running a different
-    print, or on ``action="stop"`` (the printer stays at the last speed set).
+    print, or on ``action="stop"`` (the speed goes back to what it was, or
+    the reply says why not).
     ``action="status"`` reports what has been applied so far.
 
     Here the schedule's shape is checked, and each segment's speed-up is
@@ -15603,7 +15605,9 @@ def run_speed_schedule(
                 ("Kiln chose this schedule from the part's shape. " if chosen is not None else "")
                 + f"A speed schedule is running on {target_name} for {its_print}: {len(run.segments)} step(s), "
                 f"the layer checked every {runner.POLL_INTERVAL_S:g}s. It stops on its own when "
-                "the print ends or another print starts; `run_speed_schedule(action=\"stop\")` stops it."
+                "the print ends or another print starts; `run_speed_schedule(action=\"stop\")` stops it. On "
+                "layers without a step, and when the schedule or the print ends, Kiln puts the speed back to what it was "
+                "before."
             ),
         }, floor, changed=any(seg["speed_percent"] != 100 for seg in floored) or any(j.lowered for j in floor))
     except runner.ScheduleRefused as exc:

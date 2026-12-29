@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -112,7 +113,7 @@ class TestTheRun:
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
         _until_looked(printer, 12)
         runner.stop(run)
-        assert printer.sent == ["M220 S100", "M220 S140", "M220 S80"]
+        assert printer.sent == ["M220 S100", "M220 S140", "M220 S80", "M220 S100"]  # the last as it is stopped
         assert [pct for _l, pct in run.applied] == [100, 140, 80]
 
     def test_a_bambu_takes_the_nearest_preset(self):
@@ -165,9 +166,9 @@ class TestTheRun:
         printer = _Printer([1, 1, 6, 6], job_id=None, file_name=None)
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
         _until_looked(printer, 8)
-        alive = run.thread.is_alive()
+        alive, sent = run.thread.is_alive(), list(printer.sent)
         runner.stop(run)
-        assert alive and printer.sent == ["M220 S100", "M220 S140"]
+        assert alive and sent == ["M220 S100", "M220 S140"]
 
     def test_it_refuses_a_printer_with_nothing_printing(self):
         with pytest.raises(runner.ScheduleRefused, match="not printing"):
@@ -181,7 +182,7 @@ class TestTheRun:
         runner.stop(run)
         assert run.error and "refused" in run.error and run.applied == []
 
-    def test_stop_ends_the_thread_and_sends_nothing(self):
+    def test_stop_ends_the_thread_and_sends_nothing_at_the_sliced_speed(self):
         printer = _Printer([3, 3, 3])
         run = runner.start(SCHEDULE, lambda: printer, poll_s=0.005)
         _until_looked(printer, 6)
@@ -289,11 +290,12 @@ def _kiln_starts(file: str) -> None:
 
 
 def _goes_on(run, clock: _Clock, seconds: float) -> None:
-    """Run the schedule's own loop for *seconds*."""
+    """Run the schedule's own loop for *seconds*, after which it is still going: the speed is not given back."""
     until = clock.now + seconds
     run.stop = SimpleNamespace(is_set=lambda: clock.now >= until, wait=clock.sleep, set=lambda: None)
     run.ended = None
-    run.thread.run()
+    with mock.patch.object(runner, "_give_back"):
+        run.thread.run()
 
 
 def _speeds(printer: _ByTheClock) -> list[tuple[str, int]]:
