@@ -211,7 +211,8 @@ def stop_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
             break  # too little time left for a reading: the last one stands
         looked = True
         try:
-            state = _answer_within(left, look)
+            # A reading gets a second at least, so one begun near the end is not cut short and read as silence.
+            state = _answer_within(max(left, min(1.0, before - time.monotonic())), look)
         except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has confirmed nothing
             logger.debug("printer not read after a stop: %s", exc)
             said = "it has not answered since"

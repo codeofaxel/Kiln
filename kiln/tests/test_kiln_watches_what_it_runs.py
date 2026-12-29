@@ -42,12 +42,13 @@ class _FakePrinter:
         self.host = host
         self.serial = ""
         self.cancelled = 0
+        self.doing = None  # what it shows once it took a cancel or a pause
 
     def get_state(self):
         from kiln.printers.base import PrinterState, PrinterStatus
 
         return PrinterState(
-            state=PrinterStatus.PRINTING,
+            state=self.doing or PrinterStatus.PRINTING,
             connected=True,
             tool_temp_actual=220.0,
             tool_temp_target=220.0,
@@ -56,14 +57,16 @@ class _FakePrinter:
         )
 
     def cancel_print(self):
-        from kiln.printers.base import PrintResult
+        from kiln.printers.base import PrinterStatus, PrintResult
 
         self.cancelled += 1
+        self.doing = PrinterStatus.IDLE
         return PrintResult(success=True, message="cancelled")
 
     def pause_print(self):
-        from kiln.printers.base import PrintResult
+        from kiln.printers.base import PrinterStatus, PrintResult
 
+        self.doing = PrinterStatus.PAUSED
         return PrintResult(success=True, message="paused")
 
     def set_tool_temp(self, value: float) -> None:
