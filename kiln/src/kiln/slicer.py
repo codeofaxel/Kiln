@@ -2155,7 +2155,8 @@ def multicolor_flatten_note(
                 "Kiln sees no filament changer on this printer, so it sliced this for one filament. If one is "
                 "fitted, wait a minute after switching the printer on, then slice it again."
                 if changes_filament_by_itself(nozzle_record_of(profile))
-                else "This printer holds one spool, so Kiln sliced it for one filament."
+                else "This printer holds one spool, so Kiln sliced it for one filament. If it prints more than one by "
+                "itself, tell Kiln how many, then slice it again."
             )
         elif made_with == _CLI_BAMBU:
             # Already sliced by a slicer that keeps every color: another

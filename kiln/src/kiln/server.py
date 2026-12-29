@@ -14045,10 +14045,9 @@ def emergency_stop(
     ``M112``.  Creality printers use whichever of these their connection is.
     Unlike ``cancel_print``, this is not meant to allow a graceful cooldown.
 
-    Only the Bambu stop is read back: its ``success`` means the printer
-    reported the job ended.  On every other printer ``success`` means the
-    stop command was delivered, not that anything was observed.  ``success``
-    is False for any printer whose stop failed or could not be confirmed;
+    Every stop is read back: ``success`` means the printer took the stop and
+    no longer says it is printing.  ``success`` is False for any printer whose
+    stop failed, that still says it is printing, or that has not answered since;
     when stopping all printers, ``not_confirmed_stopped`` lists each one with
     the reason, and a stop that reached no printer stopped nothing and answers
     ``NO_PRINTER_REACHED``.  Tell the user to stop those at the machine;

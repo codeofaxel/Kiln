@@ -124,6 +124,18 @@ def _make_mock_serial(
     return mock_ser
 
 
+def _says_it_halted(mock_ser: MagicMock) -> MagicMock:
+    """*mock_ser*, once it is sent ``M112``, says what Marlin says as it halts."""
+    word = b"Error:Printer halted. kill() called!\n"
+
+    def _write(line: bytes) -> None:
+        if line.startswith(b"M112"):
+            mock_ser.in_waiting, mock_ser.read.return_value = len(word), word
+
+    mock_ser.write.side_effect = _write
+    return mock_ser
+
+
 def _build_adapter(
     mock_serial_instance: MagicMock,
     *,
@@ -908,7 +920,7 @@ class TestEmergencyStop:
     """Tests for emergency_stop() M112 command."""
 
     def test_emergency_stop_sends_m112(self):
-        mock_ser = _make_mock_serial()
+        mock_ser = _says_it_halted(_make_mock_serial())
         adapter = _build_adapter(mock_ser)
         adapter._current_file = "BENCHY.GCO"
         result = adapter.emergency_stop()
@@ -1508,7 +1520,7 @@ class TestPauseStateTracking:
         assert adapter._paused is False
 
     def test_emergency_stop_clears_flag(self):
-        mock_ser = _make_mock_serial()
+        mock_ser = _says_it_halted(_make_mock_serial())
         adapter = _build_adapter(mock_ser)
         adapter._paused = True
         adapter.emergency_stop()
@@ -1757,7 +1769,7 @@ class TestReturnTypes:
         assert isinstance(result, PrintResult)
 
     def test_emergency_stop_returns_print_result(self):
-        mock_ser = _make_mock_serial()
+        mock_ser = _says_it_halted(_make_mock_serial())
         adapter = _build_adapter(mock_ser)
         result = adapter.emergency_stop()
         assert isinstance(result, PrintResult)

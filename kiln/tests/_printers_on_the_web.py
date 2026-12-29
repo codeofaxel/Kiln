@@ -87,7 +87,7 @@ class _OnTheWeb(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_POST = do_GET
+    do_POST = do_DELETE = do_GET
 
 
 class OnTheWeb:

@@ -30,18 +30,21 @@ class Klipper(BaseHTTPRequestHandler):
         sent = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", errors="replace")
         if self.command != "GET":
             self.server.told.append(" ".join([self.path, sent]).strip())  # type: ignore[attr-defined]
+        if path == "/printer/emergency_stop" and not self.server.deaf:  # type: ignore[attr-defined]
+            self.server.klippy = "shutdown"  # type: ignore[attr-defined]
+        klippy = self.server.klippy  # type: ignore[attr-defined]
         status = {
             "print_stats": {"state": self.server.doing, "filename": "part.gcode", "print_duration": 60, "total_duration": 60},  # type: ignore[attr-defined]
             "virtual_sdcard": {"progress": 0.4, "is_active": True}, "display_status": {"progress": 0.4},
-            "toolhead": {"extruder": "extruder", "homed_axes": "xyz"}, "webhooks": {"state": "ready"},
+            "toolhead": {"extruder": "extruder", "homed_axes": "xyz"}, "webhooks": {"state": klippy},
             "extruder": {"temperature": 215.0, "target": 215.0}, "heater_bed": {"temperature": 60.0, "target": 60.0},
         }
         if self.server.doing == UNSAID:  # type: ignore[attr-defined]
             del status["print_stats"]
         answers: dict[str, Any] = {
             "/printer/objects/query": {"status": status}, "/printer/objects/list": {"objects": list(status)},
-            "/server/info": {"klippy_connected": True, "klippy_state": "ready", "components": []},
-            "/printer/info": {"state": "ready", "hostname": NAME, "software_version": "v0.12"},
+            "/server/info": {"klippy_connected": True, "klippy_state": klippy, "components": []},
+            "/printer/info": {"state": klippy, "hostname": NAME, "software_version": "v0.12"},
             "/server/files/list": [{"path": "part.gcode", "size": 100, "modified": 1.0}],
             "/server/files/metadata": {"filename": "part.gcode", "size": 100, "estimated_time": 600},
             "/server/webcams/list": {"webcams": []}, "/server/history/list": {"count": 0, "jobs": []},
@@ -61,12 +64,13 @@ class Klipper(BaseHTTPRequestHandler):
     do_POST = do_DELETE = do_GET
 
 
-def turned_on(doing: str = "printing") -> ThreadingHTTPServer:
-    """The printer, answering; ``asked`` is what it was asked, ``told`` what it was told to do."""
+def turned_on(doing: str = "printing", *, deaf: bool = False) -> ThreadingHTTPServer:
+    """The printer, answering; ``asked`` is what it was asked, ``told`` what it was told to do.
+    An emergency stop shuts it down, unless it is *deaf*: then it takes the stop and prints on."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), Klipper)
     server.daemon_threads = True
     server.asked, server.told = [], []  # type: ignore[attr-defined]
-    server.doing = doing  # type: ignore[attr-defined]
+    server.doing, server.deaf, server.klippy = doing, deaf, "ready"  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

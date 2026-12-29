@@ -13,7 +13,7 @@ import pytest
 import kiln.registry as registry_module
 import kiln.server as server
 from kiln.emergency import EmergencyCoordinator
-from kiln.printers.base import PrinterError, PrintResult
+from kiln.printers.base import PrinterError, PrinterState, PrinterStatus, PrintResult
 from kiln.registry import PrinterRegistry
 
 
@@ -36,6 +36,9 @@ class _Printer:
 
     def send_gcode(self, commands: object) -> None:
         self._send(commands)
+
+    def get_state(self) -> PrinterState:
+        return PrinterState(connected=True, state=PrinterStatus.ERROR if self.answers else PrinterStatus.PRINTING)
 
 
 @pytest.fixture

@@ -143,7 +143,7 @@ def test_the_start_step_asks(tmp_path: Path) -> None:
 @pytest.mark.parametrize("status, expected", [
     (none_status("test printer:reported"), True),
     (MultiMaterialStatus(kind=KIND_AMS, driven_by_kiln=True, source="test", num_slots=4), False),
-    (none_status("test printer:no_multi_material_path"), None),
+    (none_status("test printer:no_multi_material_path"), True),
     (unknown_status("test printer:probe_failed", "not read"), None),
 ])
 def test_the_tool_doors_reading_of_the_printer(status, expected) -> None:
@@ -166,6 +166,24 @@ def test_a_count_the_owner_gave_outranks_a_changer_kiln_cannot_see(monkeypatch) 
     assert _one_feed_reader(printer, None)() is True
     monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda machine: None)
     assert _one_feed_reader(printer, None)() is True
+
+
+def test_a_connection_that_cannot_show_a_changer_goes_by_the_count_a_start_goes_by(tmp_path: Path, monkeypatch) -> None:
+    """OctoPrint, USB, Duet and Elegoo show Kiln no filament changer.  A slice
+    for one holds one filament exactly where the start check would hold a
+    file of two, the owner's number first."""
+    from kiln import printer_feeds as feeds_mod
+    from kiln.plugins.slicer_tools import _one_feed_reader
+
+    printer = _Printer(none_status("test printer:no_multi_material_path"))
+    monkeypatch.setattr(print_gate, "_resolve_printer_model", lambda _printer: "prusa_mk4")
+    two = _file(tmp_path, TWO_FILAMENTS)
+    for told, one in ((None, True), (1, True), (2, False), (5, False)):
+        monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda _machine, told=told: told)
+        assert _one_feed_reader(printer, None, "prusa_mk4")() is one, told
+        assert (_held(printer, two) is not None) is one, told
+    monkeypatch.setattr(feeds_mod, "_owner_feeds", lambda _machine: None)
+    assert _one_feed_reader(printer, None, "bambu_x1c")() is None, "a slice for another printer keeps its colors"
 
 
 def test_every_tool_door_hands_the_slice_that_reading() -> None:

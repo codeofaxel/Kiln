@@ -27,12 +27,13 @@ import kiln.registry as registry_module
 from kiln import emergency, server
 from kiln.cli.main import cli
 from kiln.printer_backends import PRINTER_TYPES
-from kiln.printers import bambu, elegoo
-from kiln.printers.base import PrinterError
+from kiln.printers import bambu, elegoo, serial_adapter
+from kiln.printers.base import CAUSE_SILENT, PrinterError, PrinterState, PrinterStatus, nothing_behind_state
 from kiln.printers.command_verdict import CommandVerdict
 from kiln.registry import PrinterRegistry
 from tests._a_klipper_printer import turned_on
-from tests._saved_printer_kinds import saved_entry
+from tests._printers_on_the_web import OnTheWeb, duet, klipper_told_to_stop, octoprint, prusa
+from tests._saved_printer_kinds import OpenPort, saved_entry
 
 SWITCH_IT_OFF = "switch it off at its power switch"
 STOP = "/printer/emergency_stop"
@@ -95,6 +96,9 @@ def terminal(tmp_path, monkeypatch) -> Callable[..., None]:
     monkeypatch.setattr(emergency, "_STOP_ANSWER_S", 1.0, raising=False)
     monkeypatch.setattr(emergency, "_STOP_LINE_S", 0.3, raising=False)
     monkeypatch.setattr(emergency, "_STOP_TOTAL_S", 1.6, raising=False)
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_S", 0.8, raising=False)
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_EVERY_S", 0.05, raising=False)
+    monkeypatch.setattr(serial_adapter.SerialPrinterAdapter, "_STOP_WAIT_S", 0.3, raising=False)
 
     def saved(printers: dict[str, dict[str, Any]], active: str | None = None) -> None:
         config.write_text(yaml.safe_dump({"active_printer": active or next(iter(printers)), "printers": printers}))
@@ -260,6 +264,128 @@ def test_a_stop_nothing_confirmed_is_never_a_success(stop, line, monkeypatch) ->
     monkeypatch.setattr(emergency, "_STOP_ANSWER_S", 0.3, raising=False)
     record = emergency.EmergencyCoordinator().emergency_stop("m1")
     assert record.success is False and record.error
+
+
+# ---------------------------------------------------------------------------
+# A stop the printer takes
+# ---------------------------------------------------------------------------
+
+STOPS, PRINTS_ON, GOES_QUIET = "stops", "prints on", "goes quiet"
+SPEAKS_AS = {"octoprint": octoprint, "moonraker": klipper_told_to_stop, "duet": duet, "prusalink": prusa}
+
+
+#: Kinds whose stop is read back in a test of their own, and which.
+READ_BACK_ELSEWHERE = {
+    "bambu": "tests/test_every_stop_says_so.py",
+    "elegoo": "test_an_elegoo_stop_is_what_the_printer_answered",
+    "creality": "its stop and its reading are the moonraker connection's, tried here",
+}
+
+
+def test_every_kind_of_printer_is_tried_taking_a_stop_and_printing_on() -> None:
+    assert set(PRINTER_TYPES) == {*SPEAKS_AS, "usb", *READ_BACK_ELSEWHERE}, (
+        "a new kind of printer needs its answers in SPEAKS_AS, so a stop it takes and ignores is tried"
+    )
+
+
+class _TakesAStop(OnTheWeb):
+    """Takes an emergency stop, and then does what *after* says."""
+
+    def __init__(self, kind: str, after: str) -> None:
+        super().__init__(kind, SPEAKS_AS[kind])
+        self.after, self.taken = after, False
+        self.web.handle_error = lambda *_: None  # type: ignore[method-assign]
+
+    def answer(self, path: str, asked: dict[str, str]) -> tuple[int, Any]:
+        if self.taken and self.after == GOES_QUIET:
+            raise ConnectionAbortedError
+        if path in (STOP, "/api/printer/command", "/api/v1/job/7") or asked.get("gcode") == "M112":
+            self.taken = True
+            return 200, {}
+        return self.says(path, asked, self.taken and self.after == STOPS)
+
+
+@pytest.fixture
+def takes_a_stop(terminal, monkeypatch) -> Iterator[Callable[[str, str], None]]:
+    """Save as ``m1`` a printer of a kind that takes a stop and then does what it is told to."""
+    on: list[_TakesAStop] = []
+
+    def saved(kind: str, after: str) -> None:
+        if kind == "usb":
+            port = types.ModuleType("serial")
+            port.SerialException = OSError  # type: ignore[attr-defined]
+            port.Serial = lambda *_a, **_k: OpenPort(deaf_to_stops=after != STOPS)  # type: ignore[attr-defined]
+            monkeypatch.setitem(sys.modules, "serial", port)
+            terminal({"m1": saved_entry(kind)})
+        else:
+            on.append(_TakesAStop(kind, after))
+            terminal({"m1": on[-1].saved_as})
+
+    yield saved
+    for printer in on:
+        printer.close()
+
+
+#: What each reading of a printer that took a stop says of it: that it stopped, or not.
+SHOWS_A_STOP = {
+    PrinterStatus.ERROR: True, PrinterStatus.IDLE: True, PrinterStatus.CANCELLING: True,
+    PrinterStatus.PRINTING: False, PrinterStatus.PAUSED: False, PrinterStatus.BUSY: False, PrinterStatus.UNKNOWN: False,
+    PrinterStatus.STALE: False,
+}
+#: Readings that come with why the printer was not read, or without a printer behind its own program.
+NOT_READ = {PrinterStatus.OFFLINE, PrinterStatus.UNAUTHORIZED, PrinterStatus.CONNECTION_LIMIT}
+
+
+def test_every_reading_of_a_printer_is_decided_after_a_stop(monkeypatch) -> None:
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_S", 0.05)
+    assert set(PrinterStatus) == {*SHOWS_A_STOP, *NOT_READ}, "a new reading has to be decided here"
+    for status, stopped in SHOWS_A_STOP.items():
+        printer = types.SimpleNamespace(get_state=lambda status=status: PrinterState(connected=True, state=status))
+        assert (emergency.stop_not_shown(printer) is None) is stopped, status
+    for status in NOT_READ:
+        unread = PrinterState(connected=False, state=status, cause=CAUSE_SILENT)
+        assert emergency.stop_not_shown(types.SimpleNamespace(get_state=lambda unread=unread: unread)), status
+    gone = types.SimpleNamespace(get_state=lambda: nothing_behind_state("OctoPrint has no printer."))
+    assert emergency.stop_not_shown(gone) is None, "OctoPrint lets go of a printer it has stopped"
+
+
+@pytest.mark.parametrize(("after", "confirmed"), [(PRINTS_ON, False), (STOPS, True)])
+def test_the_stop_commands_sent_when_the_printers_own_stop_fails_are_read_back_too(
+    after, confirmed, takes_a_stop, monkeypatch,
+) -> None:
+    takes_a_stop("octoprint", after)
+
+    def broken(_self: Any) -> None:
+        raise PrinterError("The printer has no such command.")
+
+    monkeypatch.setattr("kiln.printers.octoprint.OctoPrintAdapter.emergency_stop", broken)
+    record = _said(_typed("emergency-trip", "m1", "--json"))["data"]["emergency_stop"]
+    assert record["success"] is confirmed, record
+    assert confirmed or "still says it is printing" in record["error"]
+
+
+def _kept_as_confirmed() -> bool:
+    return emergency.get_emergency_coordinator().get_latch_status("m1")["confirmed"]
+
+
+@pytest.mark.parametrize("kind", [*SPEAKS_AS, "usb"])
+def test_a_stop_the_printer_shows_is_a_success(kind, takes_a_stop) -> None:
+    takes_a_stop(kind, STOPS)
+    result = _typed("emergency-trip", "m1", "--json")
+    assert result.exit_code == 0 and _said(result)["status"] == "success", result.output
+    assert _kept_as_confirmed() is True
+
+
+@pytest.mark.parametrize("kind", [*SPEAKS_AS, "usb"])
+@pytest.mark.parametrize(("after", "said"), [(PRINTS_ON, "still says it is printing"), (GOES_QUIET, "has not answered since")])
+def test_a_stop_the_printer_takes_and_does_not_show_is_never_a_success(kind, after, said, takes_a_stop) -> None:
+    takes_a_stop(kind, after)
+    result = _typed("emergency-trip", "m1", "--json")
+    _no_stop_is_claimed(result)
+    record = _said(result)["data"]["emergency_stop"]
+    assert ("has not said it stopped" if kind == "usb" else said) in record["error"], result.output
+    assert record["actions_taken"] == [], "nothing is known to have been done"
+    assert _kept_as_confirmed() is False
 
 
 # ---------------------------------------------------------------------------

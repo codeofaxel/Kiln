@@ -1168,7 +1168,7 @@ class PrintWatchdog:
 
     def _command_stop(self) -> tuple[bool, str | None]:
         """Send one emergency stop: ``(confirmed, what it said)``.  Never raises."""
-        from kiln.emergency import end_pause_hold
+        from kiln.emergency import end_pause_hold, stop_not_shown
 
         end_pause_hold(self._adapter)
         try:
@@ -1176,6 +1176,8 @@ class PrintWatchdog:
         except Exception as exc:
             logger.exception("PrintWatchdog: emergency_stop() FAILED")
             return False, f"`emergency_stop` raised: {_plain_words.said(exc)}"
+        if _stop_confirmed(result) and (why := stop_not_shown(self._adapter)) is not None:
+            return False, why
         said = getattr(result, "message", None)
         return _stop_confirmed(result), (str(said) if said else None)
 

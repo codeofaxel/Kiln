@@ -144,6 +144,11 @@ _STOP_ANSWER_S = 20.0
 _STOP_LINE_S = 5.0
 _STOP_TOTAL_S = 30.0
 
+#: How long a printer that took the stop is read for the sign that it stopped,
+#: and the wait between two readings.
+_STOP_SHOWS_S = 8.0
+_STOP_SHOWS_EVERY_S = 0.5
+
 
 def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
     """What *send* returns, waited on for at most *seconds*.
@@ -174,6 +179,56 @@ def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
     if not answers:
         raise PrinterError(f"The printer did not answer within {seconds:.0f} seconds.", code="STOP_NOT_CONFIRMED")
     return answers[0]
+
+
+def stop_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
+    """Why a printer that took a stop is not known to have stopped, for a
+    person, or ``None`` as soon as it reads as no longer printing.
+
+    Read for at most :data:`_STOP_SHOWS_S`, and never past *before* on the
+    monotonic clock.  A printer that goes on saying it prints, or that cannot
+    be read, has not confirmed its stop.
+    """
+    from kiln.printers.base import PrinterStatus, nothing_behind
+
+    until = min(time.monotonic() + _STOP_SHOWS_S, before)
+    said = "it has not answered since"
+    while (left := until - time.monotonic()) > 0:
+        try:
+            state = _answer_within(left, adapter.get_state)
+        except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has confirmed nothing
+            logger.debug("printer not read after a stop: %s", exc)
+            said = "it has not answered since"
+        else:
+            status = getattr(state, "state", None)
+            if status is PrinterStatus.PRINTING:
+                said = "it still says it is printing"
+            elif status is PrinterStatus.PAUSED:
+                said = "it still says its print is paused, not stopped"
+            elif status is PrinterStatus.BUSY:
+                said = "it still says it is busy"
+            elif status is PrinterStatus.UNKNOWN:
+                said = "it does not say whether it stopped"
+            elif status is PrinterStatus.STALE or (getattr(state, "cause", None) and not nothing_behind(state)):
+                said = "it has not answered since"
+            else:
+                return None
+        time.sleep(max(0.0, min(_STOP_SHOWS_EVERY_S, until - time.monotonic())))
+    return (
+        f"The printer took the emergency stop, but {said}. Stop it at the machine now, with its own screen or "
+        "its power switch."
+    )
+
+
+def _reads_halted(adapter: Any) -> bool:
+    """Whether the printer says it is halted the way an emergency stop leaves it.  Never raises."""
+    from kiln.printers.base import emergency_stopped
+
+    try:
+        return emergency_stopped(_answer_within(_STOP_LINE_S, adapter.get_state))
+    except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has said nothing
+        logger.debug("printer not read after the stop commands: %s", exc)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -687,6 +742,7 @@ class EmergencyCoordinator:
             unconfirmed = self._unconfirmed_stops.pop(printer_id, None)
         if unconfirmed is not None:
             error = unconfirmed if error is None else f"{error.rstrip('.')}. {unconfirmed}"
+            actions = []  # nothing here is known to have been done
 
         # Belt-and-suspenders: an emergency also darkens this printer's AMS
         # dryer(s), scope-matched to the printer stop.  Best-effort and never
@@ -1191,22 +1247,18 @@ class EmergencyCoordinator:
             )
         else:
             note_cancel_requested(adapter)
-            if result.success:
-                logger.info(
-                    "Hardware emergency_stop() succeeded for %s",
-                    printer_id,
-                )
-                return gcode, actions
-            # If the adapter reports failure, fall through to G-code.
-            logger.warning(
-                "Hardware emergency_stop() reported failure for %s: %s — falling back to G-code",
-                printer_id,
-                result.message,
-            )
             # Kept for the record: the fallback below is one more attempt, and
             # its delivery says nothing about whether the machine stopped.
-            unconfirmed = str(getattr(result, "message", "") or "") or (
-                "The printer did not confirm the emergency stop."
+            unconfirmed = stop_not_shown(adapter, deadline) if result.success else (
+                str(getattr(result, "message", "") or "") or "The printer did not confirm the emergency stop."
+            )
+            if unconfirmed is None:
+                logger.info("Hardware emergency_stop() confirmed for %s", printer_id)
+                return gcode, actions
+            logger.warning(
+                "Hardware emergency_stop() not confirmed for %s: %s — falling back to G-code",
+                printer_id,
+                unconfirmed,
             )
 
         # Fallback: send G-code commands individually so partial
@@ -1230,6 +1282,10 @@ class EmergencyCoordinator:
                 )
                 last_error = exc
 
+        if last_error is not None and _reads_halted(adapter):
+            return gcode, actions
+        if last_error is None and unconfirmed is None:
+            unconfirmed = stop_not_shown(adapter, deadline)
         if unconfirmed is not None:
             # After every stop command has gone out, never in front of one.
             with self._lock:

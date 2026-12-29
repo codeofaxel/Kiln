@@ -43,7 +43,7 @@ class _Printer(PrinterAdapter):
         return PrinterCapabilities()
 
     def get_state(self) -> PrinterState:
-        return PrinterState(state=PrinterStatus.PRINTING, connected=True)
+        return PrinterState(state=PrinterStatus.ERROR if self.stops else PrinterStatus.PRINTING, connected=True)
 
     def get_job(self) -> JobProgress:
         return JobProgress()

@@ -31,6 +31,7 @@ from kiln.emergency import (
     EmergencyRecord,
     SafetyInterlock,
 )
+from kiln.printers.base import PrinterState, PrinterStatus
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -71,6 +72,9 @@ class _FakeAdapter:
         if self._estop_raises:
             raise RuntimeError("adapter offline")
         return _FakeResult(success=self._estop_success, message="ok" if self._estop_success else "fail")
+
+    def get_state(self) -> PrinterState:
+        return PrinterState(connected=True, state=PrinterStatus.ERROR if self.estop_calls else PrinterStatus.PRINTING)
 
     def send_gcode(self, commands: list[str]) -> bool:
         self.gcode_calls.append(commands)

@@ -45,6 +45,8 @@ class MarlinStandIn:
     cuts_short: int = 0
     #: What a print on the card is called, in words before the ``ok``.
     says_printing: str = "SD printing byte 400/1000"
+    #: An emergency stop it takes without a word, and prints on.
+    deaf_to_stops: bool = False
     #: The card write ends on its own after this many file lines.
     stops_saving_after: int | None = None
 
@@ -54,6 +56,8 @@ class MarlinStandIn:
     saving: str | None = None
     last_line: int = 0
     printing: str | None = None
+
+    halted: bool = False
 
     is_open: bool = True
     timeout: float | None = 1.0
@@ -78,6 +82,15 @@ class MarlinStandIn:
         time.sleep(0.001)
         return b""
 
+    @property
+    def in_waiting(self) -> int:
+        return sum(len(line) for line in self._out)
+
+    def read(self, _size: int = 1) -> bytes:
+        said = b"".join(self._out)
+        self._out.clear()
+        return said
+
     def flush(self) -> None:
         pass
 
@@ -96,7 +109,7 @@ class MarlinStandIn:
         self._say(f"Error:{why}, Last Line: {self.last_line}", f"Resend: {self.last_line + 1}", "ok")
 
     def _line(self, line: str) -> None:
-        if not line:
+        if not line or self.halted:
             return
         self.received.append(line)
         if line.startswith("N"):
@@ -138,7 +151,12 @@ class MarlinStandIn:
                 return
             self._say("ok")
             return
-        if word == "M110":
+        if word == "M112":
+            self.ran.append(command)
+            if not self.deaf_to_stops:
+                self._say("Error:Printer halted. kill() called!")
+                self.halted = True
+        elif word == "M110":
             self.last_line = int(rest.strip().lstrip("Nn") or 0)
             self._say("ok")
         elif word == "M28":

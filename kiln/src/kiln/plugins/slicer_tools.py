@@ -2301,7 +2301,7 @@ def _placed_slice(
         slice_kwargs.setdefault("loaded_colors", _loaded_colors_reader(adapter, printer_name))
         # A printer read as feeding one filament is not sliced a file that
         # changes filament; asked only for a file of several filaments.
-        slice_kwargs.setdefault("one_feed", _one_feed_reader(adapter, printer_name))
+        slice_kwargs.setdefault("one_feed", _one_feed_reader(adapter, printer_name, effective_printer_id))
 
     def _reslice(profile: str | None) -> Any:
         return run_again(effective_input, profile=profile, **slice_kwargs)
@@ -3180,11 +3180,14 @@ def _maybe_auto_assembly_manual(metadata: dict) -> dict | None:
     }
 
 
-def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], bool | None]:
+def _one_feed_reader(
+    adapter: Any, printer_name: str | None, sliced_for: str | None = None,
+) -> Callable[[], bool | None]:
     """A reading, made at most once and only when called, of whether
-    *adapter* (else the printer *printer_name* names) feeds one filament:
-    true or false when it can tell, ``None`` when no printer was read or
-    the printer cannot say.  Never raises."""
+    *adapter* (else the printer *printer_name* names) feeds one filament, by
+    the count a start on it goes by: ``None`` when no printer was read, or a
+    changer it may have was not, or when it cannot show one and the slice is
+    for another model (*sliced_for*).  Never raises."""
     read: list[bool | None] = []
 
     def one_feed() -> bool | None:
@@ -3201,7 +3204,9 @@ def _one_feed_reader(adapter: Any, printer_name: str | None) -> Callable[[], boo
                 model = _resolve_printer_model(printer)
                 if status.detected or prints_with_several_nozzles(model):
                     answer = False
-                elif status.kind == KIND_NONE and not status.source.endswith("no_multi_material_path"):
+                elif status.kind == KIND_NONE and not (
+                    status.source.endswith("no_multi_material_path") and sliced_for and model and sliced_for != model
+                ):
                     from kiln.printer_feeds import printer_feeds
 
                     # The filament count the start gate goes by.

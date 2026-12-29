@@ -132,6 +132,15 @@ class FakeClock:
         self.now += seconds
 
 
+def test_a_stop_the_printer_took_and_prints_on_after_is_sent_again(monkeypatch) -> None:
+    monkeypatch.setattr("kiln.emergency._STOP_SHOWS_S", 0.1)
+    adapter = FakeAdapter(state=PrinterState(connected=True, state=PrinterStatus.PRINTING))
+    confirmed, said = _make_watchdog(adapter)[0]._command_stop()
+    assert confirmed is False and "still says it is printing" in said
+    adapter.state = PrinterState(connected=True, state=PrinterStatus.ERROR)
+    assert _make_watchdog(adapter)[0]._command_stop()[0] is True
+
+
 def _make_watchdog(
     adapter: FakeAdapter | None = None,
     clock: FakeClock | None = None,

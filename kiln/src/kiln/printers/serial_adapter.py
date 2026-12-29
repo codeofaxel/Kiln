@@ -83,6 +83,8 @@ _WAITING_FOR_USER_MARKS = ("busy: paused for user", "busy: paused for input")
 _HALTED_MARKS = ("printer halted", "kill() called", "system stopped")
 #: All it prints when it was told to, by an emergency stop.
 _TOLD_TO_HALT = "Printer halted. kill() called!"
+#: What other firmwares' answers to a stop hold.
+_TOOK_A_STOP = "emergency stop"
 _CLEARED_BY_POWER = "Then turn the printer off and on again: it takes no commands until that is done."
 _EMERGENCY_STOP_SENT = (
     "Kiln sent the printer an emergency stop. If it is still moving, turn it off. To use it again, turn it off and on."
@@ -557,6 +559,24 @@ class SerialPrinterAdapter(PrinterAdapter):
         waiting = getattr(self._serial, "in_waiting", 0)
         said = self._serial.read(waiting) if isinstance(waiting, int) and waiting > 0 else b""
         return said.decode("utf-8", errors="replace") if isinstance(said, bytes) else ""
+
+    def _says_it_halted(self, seconds: float) -> bool:
+        """Whether the printer says, within *seconds*, that it has halted."""
+        until = time.monotonic() + seconds
+        said = ""
+        with self._lock:
+            while self._halted is None and time.monotonic() < until:
+                try:
+                    said += self._unread()
+                except Exception as exc:  # noqa: BLE001 -- a port that cannot be read has said nothing
+                    logger.debug("USB port not read after a stop: %s", exc)
+                    break
+                self._note_a_halt(said)
+                if self._halted is None and _TOOK_A_STOP in said.lower():
+                    self._halted = _TOLD_TO_HALT
+                if self._halted is None:
+                    time.sleep(0.05)
+        return self._halted is not None
 
     def _note_a_halt(self, said: str) -> None:
         """Keep the firmware's own reason, the first it gives, when *said* is it stopping itself."""
@@ -1316,11 +1336,15 @@ class SerialPrinterAdapter(PrinterAdapter):
             message="Print resumed.",
         )
 
+    #: How long the printer has to say it halted.
+    _STOP_WAIT_S: ClassVar[float] = 3.0
+
     def emergency_stop(self) -> PrintResult:
-        """Perform an immediate emergency stop: ``M112``, written without
-        waiting for an answer.  A port that could not be opened or written to
-        raises :class:`PrinterError` (``EMERGENCY_STOP_NOT_SENT``): that stop
-        did not go out, and nothing about the print is changed."""
+        """Perform an immediate emergency stop: ``M112``, then the printer's
+        own word that it has halted, waited on for :attr:`_STOP_WAIT_S`.  A
+        stop it says nothing of is not a success, and nothing about the print
+        is changed.  A port that could not be opened or written to raises
+        :class:`PrinterError` (``EMERGENCY_STOP_NOT_SENT``)."""
         try:
             self._send_command("M112", wait_for_ok=False)
         except PrinterError as exc:
@@ -1333,6 +1357,15 @@ class SerialPrinterAdapter(PrinterAdapter):
                 code="EMERGENCY_STOP_NOT_SENT",
                 detail=_plain_words.detail_of(exc),
             ) from exc
+
+        if not self._says_it_halted(self._STOP_WAIT_S):
+            return PrintResult(
+                success=False,
+                message=(
+                    "Kiln sent the emergency stop over USB, but the printer has not said it stopped. Stop it at the "
+                    "machine now, with its own screen or its power switch."
+                ),
+            )
 
         self._current_file = None
         self._paused = False
