@@ -15917,6 +15917,8 @@ def wrap_gcode_as_3mf(
             stl_paths=None if caller_supplied_thumbnail else stl_paths,
             resume_mode=resume_mode,
             bed_type=bed_type,
+            # The caller's own picture fills the slots below; nothing is drawn in its place.
+            **({"stand_in_preview": False} if caller_supplied_thumbnail else {}),
         )
         # Inject thumbnail PNG if provided and not already in the 3MF.
         # Bambu printers read from Auxiliaries/.thumbnails/ — not just

@@ -121,7 +121,7 @@ def _sliced(home: Path, text: str = GCODE) -> Path:
     return out
 
 
-def _wrapped(gcode: Path, *, noted: bool = True) -> Path:
+def _wrapped(gcode: Path, *, noted: bool = True, pictures: bool = True) -> Path:
     from unittest.mock import patch
 
     from kiln.monitor_twin import note_wrapped
@@ -130,7 +130,7 @@ def _wrapped(gcode: Path, *, noted: bool = True) -> Path:
     package = gcode.with_name(f"{gcode.stem}.gcode.3mf")
     with patch("kiln.printers.bambu_3mf._load_a1_start_gcode", return_value="; start\nG28\n"), \
          patch("kiln.printers.bambu_3mf._select_end_gcode", return_value=("; end\nM84\n", "bambu_a1")):
-        build_bambu_3mf(gcode.read_text(encoding="utf-8"), str(package))
+        build_bambu_3mf(gcode.read_text(encoding="utf-8"), str(package), stand_in_preview=pictures)
     if noted:
         note_wrapped(str(gcode), str(package))
     return package
@@ -449,7 +449,7 @@ def _package(home: Path, gcode: Path) -> Path:
 def _package_with_its_pictures(home: Path, gcode: Path) -> Path:
     from kiln.plugins.slicer_tools import _steer_to_wrapped_upload
 
-    package = _wrapped(gcode)
+    package = _wrapped(gcode, pictures=False)
     before = _sha(package)
     _steer_to_wrapped_upload({}, str(package), "bambu_a1")
     assert _sha(package) != before, "the pictures went in"

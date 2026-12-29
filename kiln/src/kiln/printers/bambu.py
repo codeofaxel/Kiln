@@ -4516,11 +4516,13 @@ class BambuAdapter(PrinterAdapter):
 
         filename = os.path.basename(abs_path)
 
-        from kiln.printers.bambu_3mf import bambu_archive_problems
+        from kiln.printers.bambu_3mf import ARCHIVE_NOT_READY, archive_refusal_words, bambu_archive_problems
 
         problems = bambu_archive_problems(abs_path)
         if problems:
-            raise PrinterError(f"Refused to upload {filename}: " + "; ".join(problems) + ".")
+            lacks = "; ".join(problems)
+            logger.warning("Not sending %s: %s", filename, lacks)
+            raise PrinterError(archive_refusal_words(filename, problems), detail=lacks, code=ARCHIVE_NOT_READY)
 
         with self._state_lock:
             heard = bool(self._last_status)
@@ -4678,6 +4680,7 @@ class BambuAdapter(PrinterAdapter):
         quiet_start: dict[str, Any] | None = None,
         lift_floor_mm: float | None = None,
         bed_type: str | None = None,
+        stand_in_preview: bool = True,
     ) -> str:
         """Wrap PrusaSlicer gcode in a Bambu-compatible 3MF.
 
@@ -4739,6 +4742,7 @@ class BambuAdapter(PrinterAdapter):
             printer_model=model_for_print_file(self._printer_model, model_of_serial(self._serial)),
             quiet_start=quiet_start,
             lift_floor_mm=lift_floor_mm,
+            stand_in_preview=stand_in_preview,
         )
         try:
             from kiln.monitor_twin import note_wrapped

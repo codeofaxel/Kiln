@@ -571,12 +571,20 @@ def _resize_png(source: bytes, width: int, height: int) -> bytes | None:
 
 _MAX_SEGMENTS = 120_000
 
+_MAX_TOOLS = 64
+
 _XYZE_RE = axis_word_pattern("XYZEF")
 
 
-def _extruding_segments(text: str) -> list[tuple[float, float, float, float, float, float]]:
-    """The moves that lay filament down, as ``(x1, y1, z1, x2, y2, z2)``."""
+def _extruding_segments(
+    text: str, tools: list[int] | None = None,
+) -> list[tuple[float, float, float, float, float, float]]:
+    """The moves that lay filament down, as ``(x1, y1, z1, x2, y2, z2)``.
+
+    *tools*, when given, receives the number of the tool each move prints with.
+    """
     segments: list[tuple[float, float, float, float, float, float]] = []
+    tool = 0
     x = y = z = 0.0
     last_e = 0.0
     relative_e = False
@@ -597,6 +605,10 @@ def _extruding_segments(text: str) -> list[tuple[float, float, float, float, flo
             continue
         if word == "G91":
             absolute_xyz = False
+            continue
+        if word[:1] == "T" and word[1:].isdigit():
+            # A number past any filament slot selects something else, and is no tool.
+            tool = int(word[1:]) if int(word[1:]) < _MAX_TOOLS else tool
             continue
         words = dict(_XYZE_RE.findall(code.upper()))
         if word == "G92":
@@ -624,18 +636,39 @@ def _extruding_segments(text: str) -> list[tuple[float, float, float, float, flo
                 last_e = value
         if extruded > 0 and (nx, ny) != (x, y):
             segments.append((x, y, z, nx, ny, nz))
+            if tools is not None:
+                tools.append(tool)
         x, y, z = nx, ny, nz
     return segments
 
 
-def _render_from_gcode(text: str, width: int, height: int) -> bytes | None:
-    """A picture of the print drawn from the file's own extrusion moves."""
-    segments = _extruding_segments(text)
+def _filament_rgb(color: str) -> tuple[int, int, int] | None:
+    """``#RRGGBB`` as three numbers, or ``None`` for anything else."""
+    digits = str(color or "").strip().lstrip("#")[:6]
+    if len(digits) != 6:
+        return None
+    try:
+        return (int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16))
+    except ValueError:
+        return None
+
+
+def _render_from_gcode(
+    text: str, width: int, height: int, colors: Sequence[str] | None = None,
+) -> bytes | None:
+    """A picture of the print drawn from the file's own extrusion moves.
+
+    *colors* names each tool's filament color (``#RRGGBB``); a move is drawn
+    in the color of the tool that prints it.
+    """
+    tools: list[int] = []
+    segments = _extruding_segments(text, tools)
     if not segments:
         return None
     if len(segments) > _MAX_SEGMENTS:
         stride = len(segments) // _MAX_SEGMENTS + 1
-        segments = segments[::stride]
+        segments, tools = segments[::stride], tools[::stride]
+    inks = [_filament_rgb(c) for c in (colors or ())]
     try:
         from PIL import Image, ImageDraw
     except ImportError:
@@ -645,7 +678,7 @@ def _render_from_gcode(text: str, width: int, height: int) -> bytes | None:
     cos30, sin30 = 0.86602540378, 0.5
 
     def project(px: float, py: float, pz: float) -> tuple[float, float]:
-        return ((px - py) * cos30, (px + py) * sin30 - pz)
+        return ((px - py) * cos30, (px + py) * sin30 + pz)
 
     points = [project(*seg[:3]) for seg in segments] + [project(*seg[3:]) for seg in segments]
     us = [p[0] for p in points]
@@ -664,12 +697,16 @@ def _render_from_gcode(text: str, width: int, height: int) -> bytes | None:
     image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     stroke = max(1, round(min(width, height) / 160))
-    for x1, y1, z1, x2, y2, z2 in segments:
+    for (x1, y1, z1, x2, y2, z2), tool in zip(segments, tools, strict=True):
         u1, v1 = project(x1, y1, z1)
         u2, v2 = project(x2, y2, z2)
         # Higher layers lighter, so the top surface reads as the top.
         shade = 0.35 + 0.65 * ((max(z1, z2) - z_lo) / z_span)
-        color = (round(70 + 150 * shade), round(90 + 140 * shade), round(120 + 120 * shade), 255)
+        ink = inks[tool] if tool < len(inks) else None
+        if ink is not None:
+            color = (*(round(max(c, 48) * (0.4 + 0.6 * shade)) for c in ink), 255)
+        else:
+            color = (round(70 + 150 * shade), round(90 + 140 * shade), round(120 + 120 * shade), 255)
         draw.line(
             (u1 * scale + off_u, height - (v1 * scale + off_v),
              u2 * scale + off_u, height - (v2 * scale + off_v)),

@@ -251,7 +251,7 @@ class TestUploadDoor:
     def test_a_plate_without_its_preview_never_leaves(self, adapter, tmp_path):
         result, ftp = self._upload(adapter, orca_like(tmp_path))
         assert isinstance(result, Exception), result
-        assert "plate_1_small.png" in str(result)
+        assert "plate_1_small.png" in result.detail
         ftp.storbinary.assert_not_called()
 
     def test_a_project_file_never_leaves(self, adapter, tmp_path):

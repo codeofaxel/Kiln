@@ -2227,6 +2227,33 @@ def bambu_archive_problems(path: str | os.PathLike[str], *, name: str | None = N
     return problems
 
 
+ARCHIVE_NOT_READY = "PRINT_FILE_NOT_READY"
+
+
+def archive_refusal_words(name: str, problems: list[str]) -> str:
+    """What a person is told when *name* is not sent for *problems* (:func:`bambu_archive_problems`)."""
+    from kiln.quoted_text import fence
+
+    found = " ".join(problems)
+    if "is not a readable 3MF archive" in found:
+        why = "Kiln could not read it as a 3MF file"
+    elif "is not a sliced plate" in found:
+        why = "it is a project file, not a sliced plate, and a printer starts only a sliced one"
+    else:
+        lacks = []
+        if any(mark in found for mark in ("missing ", "is not a PNG", "the printer wants")):
+            lacks.append("it lacks a picture the printer's screen shows")
+        elif "is not on record as drawn" in found:
+            lacks.append("its picture is not one Kiln drew of this print, so the printer's screen may show the wrong thing")
+        if "weight reads 0.00" in found:
+            lacks.append("it does not state the print's filament weight")
+        why = " and ".join(lacks) or "the printer's screen could not show it"
+    return (
+        f"Kiln did not send {fence(name)} to the printer: {why}. Ask Kiln to slice the model for this "
+        "printer (`slice_model`), then send the file it recommends."
+    )
+
+
 def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
     """The archive's own model, colored as the archive declares."""
     from kiln.threemf_parser import parse_colored_3mf
@@ -2241,27 +2268,13 @@ def _archive_triangles(path: str, colors: list[str]) -> list[Any]:
     return triangles
 
 
-def complete_bambu_archive(
-    path: str | os.PathLike[str], *, output_path: str | os.PathLike[str] | None = None,
-) -> str:
-    """Give a sliced Bambu archive the preview family its screen needs."""
-    src = Path(path)
-    dst = Path(output_path) if output_path else src
-    slice_info: str | None = None
-    with UntrustedZipFile(str(src)) as zf:
-        if "Metadata/plate_1.gcode" not in zf.namelist():
-            raise ValueError(f"{src.name} is not a sliced plate (no Metadata/plate_1.gcode)")
-        colors = _declared_plate_colors(zf)
-        if "Metadata/slice_info.config" in zf.namelist():
-            existing = zf.read("Metadata/slice_info.config").decode("utf-8", errors="replace")
-            if not _slice_info_knows_its_weight(existing):
-                plate_gcode = zf.read("Metadata/plate_1.gcode").decode("utf-8", errors="replace")
-                slice_info = _fill_slice_info_usage(existing, filament_usage_from_gcode(plate_gcode))
+def _tiles_from_model(src: Path, colors: list[str]) -> dict[str, bytes]:
+    """Every thumbnail slot, drawn from the archive's own model; empty when it carries none."""
     from kiln.colored_renderer import render_colored_mesh
 
     triangles = _archive_triangles(str(src), colors)
     if not triangles:
-        raise ValueError(f"{src.name} carries no model to draw a preview from")
+        return {}
     rendered: dict[str, bytes] = {}
     for slot_names in _thumbnail_aspect_groups().values():
         width, height = max(
@@ -2274,11 +2287,96 @@ def complete_bambu_archive(
             with contextlib.suppress(OSError):
                 os.remove(result.path)
         rendered.update(_fit_to_specs(source, slot_names))
+    return rendered
+
+
+_MODE_WORDS = frozenset({"M82", "M83", "G90", "G91"})
+
+
+def _print_moves(plate_gcode: str) -> str:
+    """The plate's G-code from its first layer on, under the modes set before it."""
+    first = LAYER_CHANGE_LINE.search(plate_gcode)
+    if first is None:
+        return plate_gcode
+    head = plate_gcode[: first.start()].splitlines()
+    modes = [ln for ln in head if ln.split(";", 1)[0].strip().upper() in _MODE_WORDS]
+    return "\n".join(modes) + "\n" + plate_gcode[first.start():]
+
+
+# How much of a long print's G-code the picture of its moves is drawn from
+_MOVES_DRAWN_FROM = 2_000_000
+
+
+def _every_nth_layer(moves: str) -> str:
+    """*moves* thinned to whole layers, the top one kept, so a long print is drawn in bounded time."""
+    if len(moves) <= _MOVES_DRAWN_FROM:
+        return moves
+    starts = [m.start() for m in LAYER_CHANGE_LINE.finditer(moves)]
+    if len(starts) < 3:
+        return moves
+    step = len(moves) // _MOVES_DRAWN_FROM + 1
+    kept = sorted({*starts[::step], starts[-1]})
+    ends = dict(zip(starts, [*starts[1:], len(moves)], strict=True))
+    return moves[: starts[0]] + "".join(moves[at: ends[at]] for at in kept)
+
+
+def _tiles_from_moves(plate_gcode: str, colors: list[str]) -> dict[str, bytes]:
+    """Every thumbnail slot, drawn from the plate's own print moves in each filament's color."""
+    from kiln.printers.gcode_complete import _fit_png, _render_from_gcode
+
+    side = max(max(size) for size in _BAMBU_THUMBNAIL_SPECS.values())
+    source = _render_from_gcode(_every_nth_layer(_print_moves(plate_gcode)), side, side, colors)
+    if not source:
+        return {}
+    rendered: dict[str, bytes] = {}
+    for name, (width, height) in _BAMBU_THUMBNAIL_SPECS.items():
+        fitted = _fit_png(source, width, height)
+        if not fitted:
+            return {}
+        rendered[name] = fitted
+    return rendered
+
+
+def complete_bambu_archive(
+    path: str | os.PathLike[str], *, output_path: str | os.PathLike[str] | None = None,
+) -> str:
+    """Give a sliced Bambu archive the preview family its screen needs.
+
+    The picture is the archive's own model; an archive with no model of its
+    own to draw gets a picture of its print moves.
+    """
+    src = Path(path)
+    dst = Path(output_path) if output_path else src
+    slice_info: str | None = None
+    with UntrustedZipFile(str(src)) as zf:
+        names = set(zf.namelist())
+        if "Metadata/plate_1.gcode" not in names:
+            raise ValueError(f"{src.name} is not a sliced plate (no Metadata/plate_1.gcode)")
+        colors = _declared_plate_colors(zf)
+        plate_gcode = zf.read("Metadata/plate_1.gcode").decode("utf-8", errors="replace")
+        own_model = "3D/3dmodel.model" in names and zf.read("3D/3dmodel.model").decode(
+            "utf-8", errors="replace",
+        ) != _MINIMAL_3D_MODEL
+        if "Metadata/slice_info.config" in names:
+            existing = zf.read("Metadata/slice_info.config").decode("utf-8", errors="replace")
+            if not _slice_info_knows_its_weight(existing):
+                slice_info = _fill_slice_info_usage(existing, filament_usage_from_gcode(plate_gcode))
+    rendered: dict[str, bytes] = {}
+    drawn = ("colored_mesh", "3D/3dmodel.model")
+    if own_model:
+        try:
+            rendered = _tiles_from_model(src, colors)
+        except Exception:  # noqa: BLE001 — the print moves are drawn instead
+            logger.warning("Could not draw %s from its own model.", src.name, exc_info=True)
+    if not rendered:
+        rendered, drawn = _tiles_from_moves(plate_gcode, colors), ("print_moves", "Metadata/plate_1.gcode")
+    if not rendered:
+        raise ValueError(f"{src.name} carries nothing to draw a preview from")
     marker = json.dumps(
         {
             "colors": colors,
-            "renderer": "colored_mesh",
-            "from": "3D/3dmodel.model",
+            "renderer": drawn[0],
+            "from": drawn[1],
             "sha": hashlib.sha256(rendered["Metadata/plate_1.png"]).hexdigest()[:32],
         }
     )
@@ -2410,6 +2508,18 @@ def _stl_thumbnail_set(
     return thumbnails
 
 
+def _leave_with_a_preview(path: str) -> None:
+    """Draw the preview a freshly built archive lacks (:func:`complete_bambu_archive`)."""
+    try:
+        from kiln.print_lineage import changed_here
+
+        if bambu_archive_problems(path):
+            with changed_here(path):
+                complete_bambu_archive(path)
+    except Exception:  # noqa: BLE001 — a preview never blocks a print
+        logger.warning("No preview could be drawn for %s.", path, exc_info=True)
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -2426,11 +2536,13 @@ def build_bambu_3mf(
     printer_model: str | None = None,
     quiet_start: dict[str, Any] | None = None,
     lift_floor_mm: float | None = None,
+    stand_in_preview: bool = True,
 ) -> Bambu3MFResult:
     """Build a Bambu-compatible 3MF from PrusaSlicer gcode body.
 
     Raises :class:`MultiNozzlePackageError` for a body that puts a filament
     on a nozzle beyond the first (:func:`multi_nozzle_print_package`).
+    *stand_in_preview* ``False`` leaves the picture to a caller that brings one.
     """
     if states_several_nozzles(gcode_body):
         raise MultiNozzlePackageError(
@@ -2709,6 +2821,9 @@ def build_bambu_3mf(
                     }
                 ),
             )
+
+    if stand_in_preview:
+        _leave_with_a_preview(output_path)
 
     file_size = os.path.getsize(output_path)
     file_md5 = hashlib.md5(  # noqa: S324
@@ -3005,6 +3120,7 @@ def repackage_gcode_as_bambu_3mf(
                     }
                 ),
             )
+    _leave_with_a_preview(output_path)
 
     logger.info(
         "Repackaged gcode as Bambu 3MF: %s (%d bytes, est %dm)",
