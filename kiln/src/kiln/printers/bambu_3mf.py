@@ -2239,6 +2239,9 @@ def _named(name: str) -> str:
 def archive_refusal_words(name: str, problems: list[str], *, on_the_printer: bool = False) -> str:
     """What a person is told when *name* is not sent for *problems* (:func:`bambu_archive_problems`),
     or, *on_the_printer*, when a file already there is not started for them."""
+    from kiln.quoted_text import fence
+
+    named = fence(_named(name))
     found = " ".join(problems)
     if "is not a readable 3MF archive" in found:
         why = "Kiln could not read it as a 3MF file"
@@ -2254,9 +2257,9 @@ def archive_refusal_words(name: str, problems: list[str], *, on_the_printer: boo
             lacks.append("it does not state the print's filament weight")
         why = " and ".join(lacks) or "the printer's screen could not show it"
     if on_the_printer:
-        return f"Kiln did not start `{_named(name)}`: {why}."
+        return f"Kiln did not start {named}: {why}."
     return (
-        f"Kiln did not send `{_named(name)}` to the printer: {why}. Ask Kiln to slice the model for this "
+        f"Kiln did not send {named} to the printer: {why}. Ask Kiln to slice the model for this "
         "printer (`slice_model`), then send the file it recommends."
     )
 
