@@ -76,6 +76,8 @@ class _Printer(PrinterAdapter):
             self.status = self.after.pop(0) if len(self.after) > 1 else self.after[0]
         if self.status is None:
             raise ConnectionError("printer did not answer")
+        if isinstance(self.status, PrinterState):
+            return self.status
         return PrinterState(
             state=self.status, connected=True, tool_temp_actual=210.0, tool_temp_target=210.0,
             bed_temp_actual=60.0, bed_temp_target=60.0,
@@ -196,7 +198,8 @@ def test_a_cancel_the_printer_takes_and_does_not_show_is_never_called_cancelled(
     assert out["code"] == "CANCEL_NOT_SHOWN"
     assert "Print cancelled" not in out["message"]
     assert said in out["message"]
-    assert "printer's own screen" in out["message"]
+    assert "printer's own screen or web page" in out["message"]
+    assert out["message"].startswith("Kiln sent the cancel, but ")
 
 
 @pytest.mark.parametrize("reads", [PrinterStatus.IDLE, PrinterStatus.ERROR, PrinterStatus.CANCELLING])
@@ -246,11 +249,11 @@ def test_a_print_whose_cancel_is_not_shown_stays_watched_and_its_ending_stays_as
     [
         (PrinterStatus.PRINTING, "still says it is printing"),
         (PrinterStatus.BUSY, "still says it is busy"),
-        (PrinterStatus.UNKNOWN, "does not say whether it paused"),
+        (PrinterStatus.UNKNOWN, "does not tell Kiln whether it paused"),
         (PrinterStatus.OFFLINE, "has not answered since"),
         (None, "has not answered since"),
-        (PrinterStatus.IDLE, "no print is running"),
-        (PrinterStatus.ERROR, "no print is running"),
+        (PrinterStatus.IDLE, "can't tell whether it paused or the print ended"),
+        (PrinterStatus.ERROR, "can't tell whether it paused or the print ended"),
     ],
 )
 def test_a_pause_the_printer_takes_and_does_not_show_is_never_called_paused(reads, said) -> None:
@@ -272,9 +275,50 @@ def test_a_pause_the_printer_shows_is_a_success_and_is_held() -> None:
     assert out["keep_alive"]["active"] is True
 
 
-def test_a_pause_not_shown_says_how_to_get_the_bed_held() -> None:
+def test_a_pause_not_shown_says_how_to_get_the_bed_held_where_that_is_true() -> None:
     out = server._pause_print_on(_Printer(PrinterStatus.PRINTING), "fake")
-    assert "`pause_print` once more" in out["message"]
+    assert "ask Kiln to pause it once more" in out["message"] and "`" not in out["message"]
+    for reads, heat in ((PrinterStatus.PRINTING, False), (PrinterStatus.IDLE, True), (PrinterStatus.UNKNOWN, True)):
+        out = server._pause_print_on(_Printer(reads), "fake", keep_temps=heat)
+        assert "once more" not in out["message"], (reads, heat)
+
+
+def test_a_printer_that_says_nothing_of_its_pause_is_not_waited_on(monkeypatch) -> None:
+    from kiln.printers import shown
+
+    monkeypatch.setattr(shown, "PAUSE_SHOWS_S", 30.0)
+    began = time.monotonic()
+    out = server._pause_print_on(_Printer(PrinterStatus.UNKNOWN), "fake")
+    assert time.monotonic() - began < 2.0
+    assert out["message"] == "Kiln sent the pause. This printer does not tell Kiln whether it paused, so look at the printer."
+
+
+#: A reading with a fault code showing: the headline is the fault, the print's own state is behind it.
+def _with_a_fault(doing: PrinterStatus) -> PrinterState:
+    return PrinterState(connected=True, state=PrinterStatus.ERROR, last_known_state=doing, print_error=302022663)
+
+
+def test_a_print_that_runs_on_behind_a_fault_code_is_never_called_canceled() -> None:
+    out = server._cancel_print_on(_Printer(_with_a_fault(PrinterStatus.PRINTING)), "fake")
+    assert out["success"] is False and out["code"] == "CANCEL_NOT_SHOWN"
+    assert "still says it is printing" in out["message"]
+
+
+def test_a_pause_behind_a_fault_code_is_a_pause_and_is_held() -> None:
+    printer = _Printer(_with_a_fault(PrinterStatus.PAUSED))
+    out = server._pause_print_on(printer, "fake")
+    assert out["success"] is True and out["keep_alive"]["active"] is True
+
+
+def test_a_paused_print_whose_cancel_is_not_shown_keeps_its_hold() -> None:
+    printer = _Printer(PrinterStatus.PAUSED)
+    assert server._pause_print_on(printer, "fake")["success"] is True
+    out = server._cancel_print_on(printer, "fake")
+    assert out["success"] is False and "paused, not canceled" in out["message"]
+    assert server._pause_keepalive.is_running(printer), "it may be resumed: the hold and what it remembers stay"
+    printer.after = [PrinterStatus.IDLE]
+    assert server._cancel_print_on(printer, "fake")["success"] is True
+    assert not server._pause_keepalive.is_running(printer)
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +394,7 @@ def test_a_cancel_shown_on_a_later_try_ends_the_trying(monkeypatch) -> None:
     printer = _Printer(PrinterStatus.PRINTING)
     monitor, session = _watched(printer, monkeypatch)
     monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
-    printer.after = [PrinterStatus.IDLE]
+    printer.after = [PrinterStatus.PRINTING, PrinterStatus.IDLE]  # still printing at the next look, then it stops
     for _ in range(2):
         monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
     assert printer.cancels == 2
@@ -373,6 +417,46 @@ def test_an_automatic_pause_the_printer_does_not_show_is_not_recorded_as_a_pause
     assert "still says it is printing" in issue.get("auto_pause_error", "")
 
 
+def test_the_health_watch_never_waits_behind_a_pause(monkeypatch) -> None:
+    from kiln.printers import shown
+
+    monkeypatch.setattr(shown, "PAUSE_SHOWS_S", 30.0)
+    monkeypatch.setattr(shown, "SHOWS_EVERY_S", 0.5)
+    printer = _Printer(PrinterStatus.PRINTING)
+    registry = MagicMock()
+    registry.get.return_value = printer
+    monkeypatch.setattr("kiln.registry.get_printer_registry", lambda: registry)
+    monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)
+    monitor = PrintHealthMonitor()
+    monitor._sessions["p"] = MonitorSession(session_id="p", printer_name="fake", job_id="job", policy=MonitorPolicy())
+    began = time.monotonic()
+    monitor.report_issue("p", "health_critical", 1.0, detail="too hot")
+    assert printer.pauses == 1 and time.monotonic() - began < 3.0
+
+
+def test_the_automatic_cancel_is_noted_as_asked_for_once(monkeypatch) -> None:
+    """Sent again at each check, it leaves the print's own safety watch free to act."""
+    import kiln.auto_record_hook as hook
+
+    noted: list[Any] = []
+    monkeypatch.setattr(hook, "note_cancel_requested", lambda adapter: noted.append(adapter))
+    printer = _Printer(PrinterStatus.PRINTING)
+    monitor, session = _watched(printer, monkeypatch)
+    for _ in range(4):
+        monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 4 and len(noted) == 1
+
+
+def test_a_cancel_that_landed_between_checks_is_not_sent_again(monkeypatch) -> None:
+    printer = _Printer(PrinterStatus.PRINTING)
+    monitor, session = _watched(printer, monkeypatch)
+    monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    printer.after, printer.takes = [PrinterStatus.IDLE], False  # it stopped, and turns a second cancel down
+    monitor._maybe_auto_cancel(session, _too_hot("hot"), pause_fired_this_tick=False)
+    assert printer.cancels == 1
+    assert any(issue.get("auto_cancel_triggered") for issue in session.issues)
+
+
 # ---------------------------------------------------------------------------
 # The terminal
 # ---------------------------------------------------------------------------
@@ -392,6 +476,7 @@ def test_the_terminal_never_says_done_for_a_command_the_printer_does_not_show(wo
     assert result.exit_code == 2
     assert said["status"] == "error"
     assert said["data"]["success"] is False
+    assert said["error"]["code"] in ("CANCEL_NOT_SHOWN", "PAUSE_NOT_SHOWN") and said["error"]["message"]
     assert never not in result.output
 
 

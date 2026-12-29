@@ -590,10 +590,12 @@ class _PrintWatcher:
 
         maybe_taken = False
         try:
-            answer = shown.cancel_print(self._adapter)
+            # Noted as asked for once while the printer may be carrying it
+            # out, so a cancel sent again holds no other watch back for good.
+            answer = shown.cancel_print(self._adapter, note=not getattr(self, "_cancel_in_flight", False))
             why = str(answer.message) if getattr(answer, "success", True) is False else None
-            # Taken and not shown yet: it may be carrying the cancel out.
-            maybe_taken = shown.not_shown(answer)
+            # Sent and not shown yet: it may be carrying the cancel out.
+            maybe_taken = self._cancel_in_flight = shown.not_shown(answer)
             if getattr(answer, "code", None) == "CANCEL_UNSUPPORTED_PAUSED_INSTEAD":
                 self._paused_instead, why = str(answer.message), None
                 clear_cancel_intent(outcome_printer_name(self._adapter))

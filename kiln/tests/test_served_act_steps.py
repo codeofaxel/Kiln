@@ -314,8 +314,38 @@ class TestThroughTheDoor:
         steps = [_act("pause_print", f"pause_{i}", printer_name=n, keep_temps=True) for i, n in enumerate(["voron", "ender", "mk4"])]
         done, refused = served_steps.carry_out("fleet_pause", steps, _send, act=True)
         assert refused is None
-        assert [c[1]["printer_name"] for c in calls] == ["voron", "ender", "mk4"]
+        assert sorted(c[1]["printer_name"] for c in calls) == ["ender", "mk4", "voron"]
         assert done["pause_1"]["data"]["success"] is False and done["pause_2"]["data"]["success"] is True
+
+    @pytest.mark.parametrize("stop", ["cancel_print", "pause_print"])
+    def test_no_machine_of_a_fleet_waits_for_another_to_show_its_stop(self, stop, doors, monkeypatch):
+        import time
+
+        import kiln.server as server
+
+        began: dict[str, float] = {}
+
+        def slow_to_show(**kwargs):
+            began[kwargs["printer_name"]] = time.monotonic()
+            time.sleep(0.6)
+            return {"success": True}
+
+        monkeypatch.setattr(server, stop, slow_to_show)
+        steps = [_act(stop, f"stop_{i}", printer_name=n) for i, n in enumerate(["voron", "ender", "mk4", "duet"])]
+        start = time.monotonic()
+        done, refused = served_steps.carry_out("fleet_stop", steps, _send, act=True)
+        assert refused is None and all(done[f"stop_{i}"]["data"]["success"] is True for i in range(4))
+        assert max(began.values()) - start < 0.4, "the last machine was sent its stop while the first was still showing its own"
+
+    def test_two_stops_for_one_machine_keep_their_order(self, doors, monkeypatch):
+        calls, _answers = doors
+        import kiln.server as server
+
+        monkeypatch.setattr(server, "pause_print", lambda **kw: calls.append("pause") or {"success": True})
+        monkeypatch.setattr(server, "cancel_print", lambda **kw: calls.append("cancel") or {"success": True})
+        steps = [_act("pause_print", "a", printer_name="voron"), _act("cancel_print", "b", printer_name="voron")]
+        served_steps.carry_out("t", steps, _send, act=True)
+        assert calls == ["pause", "cancel"]
 
     def test_a_tool_that_raises_is_an_answer_not_a_crash(self, doors, handed_file, monkeypatch):
         import kiln.server as server

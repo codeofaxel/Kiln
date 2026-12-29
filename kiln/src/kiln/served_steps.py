@@ -68,11 +68,13 @@ say-so.
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import subprocess
 import tempfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -1685,7 +1687,23 @@ def carry_out(
             )
     _record_served_resumes(tool, actions)
     done: dict[str, dict[str, Any]] = {}
-    for step in actions:
+    at = 0
+    while at < len(actions):
+        together = _stops_side_by_side(actions, at)
+        if len(together) > 1:
+            # Each printer is sent its stop at once: none waits while another shows its own.
+            with ThreadPoolExecutor(max_workers=len(together), thread_name_prefix="kiln-stops") as pool:
+                sent = [pool.submit(contextvars.copy_context().run, _act, tool, step, dict(done)) for step in together]
+                answers = [one.result() for one in sent]
+            for step, (answered, refusal) in zip(together, answers, strict=True):
+                if refusal is not None or answered is None:
+                    return {}, refusal
+                done[str(step.get("id"))] = answered
+                results[str(step.get("id"))] = {"data": answered}
+            at += len(together)
+            continue
+        step = actions[at]
+        at += 1
         step_id = str(step.get("id"))
         unmet = [n for n in (step.get("needs") or []) if not act_succeeded(done.get(n))]
         if unmet:
@@ -1700,3 +1718,21 @@ def carry_out(
             done[step_id] = answered
         results[step_id] = {"data": done[step_id]}
     return results, None
+
+
+#: The actions that stop a print and wait to see the printer show it.
+_STOPS = frozenset({"cancel_print", "pause_print"})
+
+
+def _stops_side_by_side(actions: list[dict[str, Any]], at: int) -> list[dict[str, Any]]:
+    """The run of stops from *at* on, each for another named printer and
+    waiting on no earlier action: they are carried out together."""
+    run: list[dict[str, Any]] = []
+    printers: set[str] = set()
+    for step in actions[at:]:
+        printer = (step.get("args") or {}).get("printer_name") if isinstance(step.get("args"), dict) else None
+        if step.get("tool") not in _STOPS or step.get("needs") or not isinstance(printer, str) or printer in printers:
+            break
+        printers.add(printer)
+        run.append(step)
+    return run

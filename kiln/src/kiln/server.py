@@ -13679,17 +13679,6 @@ def _cancel_print_on(
             "bed_target": bed_t,
         }
 
-    # Stop any pause keep-alive thread BEFORE the cancel — the
-    # cancel will leave the printer in IDLE/CANCELLING and the
-    # keep-alive's get_state() check would exit anyway, but
-    # explicit shutdown avoids a possible race where set_*_temp
-    # fights the cancel-cool sequence.  Only THIS machine's thread:
-    # another printer's pause is not this cancel's business.
-    try:
-        _pause_keepalive.stop(adapter)
-    except Exception as exc:
-        logger.debug("cancel_print: keep-alive stop failed (best-effort): %s", exc)
-
     # Register the cancel intent BEFORE issuing the cancel command, so
     # auto_record_hook records the next idle transition as
     # ``outcome="cancelled"`` rather than a success.  The intent is filed
@@ -13776,10 +13765,12 @@ def _cancel_print_on(
         result = shown.cancel_print(adapter)
 
     if shown.not_shown(result):
-        # The printer took the cancel and has not shown the print stopped.
-        # The print may still be running, so it stays watched and nothing
-        # that belongs to an ended print is done; the note that this ending
-        # was asked for stays, for a cancel that lands late.
+        # Sent, and the printer has not shown the print stopped.  It may
+        # still be running or paused, so it stays watched and a pause's hold
+        # stays; the note that this ending was asked for stays too, for a
+        # cancel that lands late.  The idle-heat watch is told: it reads the
+        # printer itself before it acts.
+        _heater_watchdog_for(adapter).notify_print_ended()
         _audit("cancel_print", f"sent, not shown on {target_name}: {result.message}")
         out = result.to_dict()
         out["printer_name"] = target_name
@@ -13805,6 +13796,14 @@ def _cancel_print_on(
         out = result.to_dict()
         out["printer_name"] = target_name
         return out
+
+    # The print is over, so a pause's hold on this machine ends with it.
+    # Only THIS machine's: another printer's pause is not this cancel's
+    # business.
+    try:
+        _pause_keepalive.stop(adapter)
+    except Exception as exc:
+        logger.debug("cancel_print: keep-alive stop failed (best-effort): %s", exc)
 
     # The cancelled machine's own idle-heat watchdog starts its timer: a
     # cancel that kept the temperatures is exactly the heat it is for.
@@ -14531,7 +14530,7 @@ def emergency_trip_input(
 
 def _pause_print_on(
     adapter: PrinterAdapter, target_name: str, *, keep_temps: bool = True,
-    leave_nozzle: bool = False,
+    leave_nozzle: bool = False, shows_within: float | None = None,
 ) -> dict:
     """Pause the print on *adapter* and start its pause hold.
 
@@ -14541,7 +14540,8 @@ def _pause_print_on(
     Callers resolve the target via :func:`_resolve_control_target` (or hold
     the adapter already) and own auth / rate-limit policy.  *leave_nozzle*:
     someone will work the filament during this pause (a runout, a clog), so
-    the hold never switches the nozzle off.
+    the hold never switches the nozzle off.  *shows_within*: how long the
+    printer is read for after the pause, when not the usual wait.
 
     Raises :class:`PrinterError` / :class:`RuntimeError` on adapter
     failure — callers convert to their own error dicts.
@@ -14564,7 +14564,7 @@ def _pause_print_on(
 
     from kiln.printers import shown
 
-    result = shown.pause_print(adapter)
+    result = shown.pause_print(adapter, within=shows_within)
 
     # A pause the printer turned down, or has not shown, holds nothing: it
     # may still be printing.
@@ -14573,10 +14573,11 @@ def _pause_print_on(
         _audit("pause_print", f"sent, not shown on {target_name}: {result.message}")
         out = result.to_dict()
         out["printer_name"] = target_name
-        if _sets_temperatures(adapter):
+        wanted_heat = snapshot is not None and (snapshot["tool"] > 0 or snapshot["bed"] > 0)
+        if wanted_heat and shown.may_still_print(result):
             out["message"] = (
-                f"{result.message} If it shows as paused then, call `pause_print` once more: Kiln holds the "
-                "bed's temperature only for a pause it has seen."
+                f"{result.message} If it shows as paused then, ask Kiln to pause it once more: Kiln keeps "
+                "the bed warm only for a pause it has seen."
             )
         return out
 

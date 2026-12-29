@@ -466,11 +466,14 @@ def format_action(
     ``UploadResult.to_dict()``.
     """
     if json_mode:
-        return json.dumps(
-            {"status": "success" if result.get("success", True) else "error", "data": {"action": action, **result}},
-            indent=2,
-            sort_keys=False,
-        )
+        said: dict[str, Any] = {"status": "success", "data": {"action": action, **result}}
+        if not result.get("success", True):
+            said["status"] = "error"
+            said["error"] = {
+                "code": result.get("code") or "ACTION_FAILED",
+                "message": result.get("message") or f"{action.capitalize()} did not go through.",
+            }
+        return json.dumps(said, indent=2, sort_keys=False)
 
     message = result.get("message", f"{action.capitalize()} completed.")
     success = result.get("success", True)

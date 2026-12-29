@@ -23,7 +23,7 @@ from kiln.print_watchdog import (
     REACHED_MARGIN_C,
     new_heater_watch,
 )
-from kiln.printers.base import PrinterStatus, nothing_behind
+from kiln.printers.base import PrinterStatus, confirmed_state_of, nothing_behind
 from kiln.printers.progress_motion import ProgressClock, ProgressSample, in_own_start_up, sample_from
 
 logger = logging.getLogger(__name__)
@@ -1153,7 +1153,7 @@ class PrintHealthMonitor:
 
             with internal_read():
                 state = adapter.get_state()
-            already_paused = getattr(state, "state", None) is PrinterStatus.PAUSED
+            already_paused = confirmed_state_of(state) is PrinterStatus.PAUSED
         except Exception as exc:
             already_paused = False
             logger.debug(
@@ -1175,8 +1175,11 @@ class PrintHealthMonitor:
             from kiln.server import _pause_print_on
 
             filament_work = _works_the_filament(issue_type)
+            # Sent and looked at once: the next check reads whether it paused,
+            # so nothing this watch does next waits behind a pause.
             paused = _pause_print_on(
                 adapter, session.printer_name, keep_temps=filament_work, leave_nozzle=filament_work,
+                shows_within=0.0,
             )
         except Exception as exc:
             issue["auto_pause_error"] = _plain_words.said(exc)
@@ -1459,9 +1462,13 @@ class PrintHealthMonitor:
 
         from kiln.printers import shown
 
+        # A cancel sent at an earlier check may have landed since: the printer
+        # is read before another goes out.  The ending is noted as asked for
+        # once, with the first cancel.
+        landed = tracker.cancel_tries > 0 and shown.cancel_not_shown(adapter, within=0.0) is None
         tracker.cancel_tries += 1
         try:
-            answer = shown.cancel_print(adapter)
+            answer = None if landed else shown.cancel_print(adapter, note=tracker.cancel_tries == 1)
         except Exception as exc:
             why = _plain_words.sentence(exc)
         else:
@@ -1526,9 +1533,9 @@ class PrintHealthMonitor:
     def _say_cancel_not_confirmed(session: Any, tracker: _EmergencyTracker, why: str) -> None:
         """Keep one issue on the session saying the automatic cancel has not been shown."""
         detail = (
-            "The printer stayed too hot after Kiln paused it, so Kiln sent a cancel, and the printer has not "
-            f"shown that the print stopped. {why} Kiln sends the cancel again at each check. If the printer "
-            "is still heating, switch it off at its power switch."
+            "The printer stayed too hot, so Kiln sent a cancel, and the printer has not shown that the print "
+            f"stopped. {why} Kiln sends the cancel again at each check while it watches this print. If the "
+            "printer is still heating, switch it off at its power switch."
         )
         try:
             for issue in session.issues:

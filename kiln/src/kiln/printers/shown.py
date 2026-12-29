@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from kiln.printers.base import CodedPrintResult, PrinterStatus, PrintResult
@@ -27,8 +28,8 @@ CODE_PAUSE_NOT_SHOWN = "PAUSE_NOT_SHOWN"
 
 #: Readings that say a print is still on the printer.
 _STILL_ON: dict[PrinterStatus, str] = {
-    PrinterStatus.PRINTING: "it still says it is printing",
-    PrinterStatus.BUSY: "it still says it is busy",
+    PrinterStatus.PRINTING: "the printer still says it is printing",
+    PrinterStatus.BUSY: "the printer still says it is busy",
 }
 #: Readings that say nothing either way.
 _SAYS_NOTHING: frozenset[PrinterStatus] = frozenset(
@@ -44,18 +45,28 @@ _NO_PRINT: frozenset[PrinterStatus] = frozenset(
     {PrinterStatus.IDLE, PrinterStatus.ERROR, PrinterStatus.CANCELLING}
 )
 
-_NOT_ANSWERED = "it has not answered since"
+_NOT_ANSWERED = "the printer has not answered since"
+#: How a "not shown" answer ends when the print may still be running.
+CHECK_AGAIN = "Check the printer again in a moment. If it is still printing then, {do} the print on the printer's own screen or web page."
+#: The longest one reading is waited for when no time is left for more.
+_ONE_LOOK_S: float = 2.0
 
 
 def not_shown(result: Any) -> bool:
-    """Whether *result* is a command the printer took and did not show."""
+    """Whether *result* is a command Kiln sent and the printer did not show."""
     return getattr(result, "code", None) in (CODE_CANCEL_NOT_SHOWN, CODE_PAUSE_NOT_SHOWN)
 
 
-def _reading(adapter: Any, left: float) -> Any:
-    """The printer's status now, ``None`` when it could not be read in *left* seconds."""
+def may_still_print(result: Any) -> bool:
+    """Whether a not-shown *result* leaves the print possibly running."""
+    return not_shown(result) and "If it is still printing then" in str(getattr(result, "message", ""))
+
+
+def _reading(adapter: Any, left: float) -> PrinterStatus | None:
+    """What the printer is doing now, a fault code beside it or not; ``None``
+    when it could not be read in *left* seconds."""
     from kiln.emergency import _answer_within
-    from kiln.printers.base import looking_only
+    from kiln.printers.base import confirmed_state_of, looking_only, nothing_behind
     from kiln.printers.engagement import internal_read
 
     def read() -> Any:
@@ -64,102 +75,97 @@ def _reading(adapter: Any, left: float) -> Any:
 
     try:
         state = _answer_within(left, read)
+        if getattr(state, "cause", None) and not nothing_behind(state):
+            return None
+        status = confirmed_state_of(state)
     except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has shown nothing
         logger.debug("printer not read after a command: %s", exc)
         return None
-    if getattr(state, "cause", None):
-        from kiln.printers.base import nothing_behind
-
-        if not nothing_behind(state):
-            return None
-    status = getattr(state, "state", None)
     return status if isinstance(status, PrinterStatus) else None
 
 
-def cancel_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
-    """Why a printer that took a cancel is not known to have stopped its
-    print, for a person, or ``None`` as soon as it reads as no longer printing.
+def _looks(adapter: Any, seconds: float, before: float) -> Iterator[PrinterStatus | None]:
+    """A reading every :data:`SHOWS_EVERY_S` for *seconds*, never past
+    *before* (monotonic), and one reading at least."""
+    until = min(time.monotonic() + seconds, before)
+    first = True
+    while first or until - time.monotonic() >= SHOWS_EVERY_S / 2:
+        if not first:
+            time.sleep(max(0.0, min(SHOWS_EVERY_S, until - time.monotonic())))
+        first = False
+        yield _reading(adapter, max(until - time.monotonic(), _ONE_LOOK_S))
 
-    Read for at most :data:`CANCEL_SHOWS_S`, never past *before* (monotonic)."""
-    until = min(time.monotonic() + CANCEL_SHOWS_S, before)
+
+def cancel_not_shown(adapter: Any, before: float = float("inf"), within: float | None = None) -> str | None:
+    """Why a printer sent a cancel is not known to have stopped its print,
+    for a person, or ``None`` as soon as it reads as no longer printing.
+
+    Read for *within* seconds (:data:`CANCEL_SHOWS_S` unless given)."""
     said = _NOT_ANSWERED
-    looked = False
-    while (left := until - time.monotonic()) > 0:
-        if looked and left < SHOWS_EVERY_S / 2:
-            break  # too little time left for a reading: the last one stands
-        looked = True
-        status = _reading(adapter, left)
+    for status in _looks(adapter, CANCEL_SHOWS_S if within is None else within, before):
         if status is None or status in _SAYS_NOTHING:
             said = _NOT_ANSWERED
         elif status in _STILL_ON:
             said = _STILL_ON[status]
         elif status is PrinterStatus.PAUSED:
-            said = "it still says its print is paused, not canceled"
-        elif status is PrinterStatus.UNKNOWN:
-            said = "it does not say whether it stopped"
-        else:
+            said = "the printer still says its print is paused, not canceled"
+        elif status in _NO_PRINT:
             return None
-        time.sleep(max(0.0, min(SHOWS_EVERY_S, until - time.monotonic())))
-    return (
-        f"The printer took the cancel, but {said}. Check the printer again in a moment. If it is still "
-        "printing then, cancel the print on the printer's own screen."
-    )
+        else:
+            said = "the printer does not say whether it stopped"
+    return f"Kiln sent the cancel, but {said}. {CHECK_AGAIN.format(do='cancel')}"
 
 
-def pause_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
-    """Why a printer that took a pause is not known to have paused, for a
-    person, or ``None`` as soon as it reads as paused.
+def pause_not_shown(adapter: Any, before: float = float("inf"), within: float | None = None) -> str | None:
+    """Why a printer sent a pause is not known to have paused, for a person,
+    or ``None`` as soon as it reads as paused.
 
-    Read for at most :data:`PAUSE_SHOWS_S`, never past *before* (monotonic).
-    One that twice in a row says no print is running is not read further."""
-    until = min(time.monotonic() + PAUSE_SHOWS_S, before)
+    Read for *within* seconds (:data:`PAUSE_SHOWS_S` unless given).  A printer
+    that twice in a row reads as not printing, or says nothing of its print,
+    is not read further."""
     said = _NOT_ANSWERED
-    no_print = 0
-    looked = False
-    while (left := until - time.monotonic()) > 0:
-        if looked and left < SHOWS_EVERY_S / 2:
-            break  # too little time left for a reading: the last one stands
-        looked = True
-        status = _reading(adapter, left)
-        no_print = no_print + 1 if status in _NO_PRINT else 0
+    same, last = 0, None
+    for status in _looks(adapter, PAUSE_SHOWS_S if within is None else within, before):
+        same, last = (same + 1 if status == last else 1), status
+        if status is PrinterStatus.PAUSED:
+            return None
         if status is None or status in _SAYS_NOTHING:
             said = _NOT_ANSWERED
         elif status in _STILL_ON:
             said = _STILL_ON[status]
-        elif status is PrinterStatus.UNKNOWN:
-            said = "it does not say whether it paused"
-        elif status in _NO_PRINT:
-            if no_print >= 2:
-                return "The printer took the pause, but it says no print is running now, so nothing is paused."
-            said = "it says no print is running now"
-        else:
-            return None
-        time.sleep(max(0.0, min(SHOWS_EVERY_S, until - time.monotonic())))
-    return (
-        f"The printer took the pause, but {said}. Check the printer again in a moment. If it is still "
-        "printing then, pause the print on the printer's own screen."
-    )
+        elif same >= 2:
+            break
+    if last in _NO_PRINT:
+        return (
+            "Kiln sent the pause, and the printer now reads as not printing, so Kiln can't tell whether it "
+            "paused or the print ended. Look at the printer."
+        )
+    if last is PrinterStatus.UNKNOWN:
+        return "Kiln sent the pause. This printer does not tell Kiln whether it paused, so look at the printer."
+    return f"Kiln sent the pause, but {said}. {CHECK_AGAIN.format(do='pause')}"
 
 
-def cancel_print(adapter: Any) -> PrintResult:
+def cancel_print(adapter: Any, *, note: bool = True, within: float | None = None) -> PrintResult:
     """Cancel the print on *adapter*: the printer's own answer once it shows
     the print stopped, and an answer that says it does not otherwise.
 
     The ending is noted as asked for just before the command, as every
-    deliberate stop does.  Raises what the adapter's own cancel raises."""
-    from kiln.auto_record_hook import note_cancel_requested
+    deliberate stop does, unless *note* is false (a cancel sent again).
+    Raises what the adapter's own cancel raises."""
+    if note:
+        from kiln.auto_record_hook import note_cancel_requested
 
-    note_cancel_requested(adapter)
+        note_cancel_requested(adapter)
     result = adapter.cancel_print()
     if getattr(result, "success", True) is False:
         return result
-    why = cancel_not_shown(adapter)
+    why = cancel_not_shown(adapter, within=within)
     if why is None:
         return result
     return CodedPrintResult(success=False, message=why, code=CODE_CANCEL_NOT_SHOWN)
 
 
-def pause_print(adapter: Any) -> PrintResult:
+def pause_print(adapter: Any, *, within: float | None = None) -> PrintResult:
     """Pause the print on *adapter*: the printer's own answer once it shows
     the print paused, and an answer that says it does not otherwise.
 
@@ -167,7 +173,7 @@ def pause_print(adapter: Any) -> PrintResult:
     result = adapter.pause_print()
     if getattr(result, "success", True) is False:
         return result
-    why = pause_not_shown(adapter)
+    why = pause_not_shown(adapter, within=within)
     if why is None:
         return result
     return CodedPrintResult(success=False, message=why, code=CODE_PAUSE_NOT_SHOWN)

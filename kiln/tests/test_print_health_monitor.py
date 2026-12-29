@@ -459,7 +459,7 @@ class TestAutoPauseHonoring:
         assert "auto_pause_skipped" not in issue
         adapter.pause_print.assert_called_once()
         assert "auto_paused" not in issue
-        assert "took the pause" in issue["auto_pause_error"]
+        assert "Kiln sent the pause" in issue["auto_pause_error"]
         assert "has not answered" in issue["auto_pause_error"]
 
     def test_low_confidence_does_not_pause(self, monkeypatch):
