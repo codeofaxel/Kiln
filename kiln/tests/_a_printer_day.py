@@ -58,7 +58,9 @@ class APrinterDay(PrinterAdapter):
         return told
 
     def cancel_print(self) -> PrintResult:
-        return self._told("cancel")()
+        said = self._told("cancel")()
+        self.days = [PrinterStatus.IDLE]  # the print is over: an idle printer from here on
+        return said
 
     def emergency_stop(self) -> PrintResult:
         return self._told("emergency stop")()

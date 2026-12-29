@@ -590,7 +590,7 @@ class _PrintWatcher:
 
         maybe_taken = False
         try:
-            answer = shown.cancel(self._adapter)
+            answer = shown.cancel_print(self._adapter)
             why = str(answer.message) if getattr(answer, "success", True) is False else None
             # Taken and not shown yet: it may be carrying the cancel out.
             maybe_taken = shown.not_shown(answer)

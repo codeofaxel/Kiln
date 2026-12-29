@@ -112,7 +112,7 @@ class _FakePrinter:
         from kiln.printers.base import PrinterState, PrinterStatus
 
         return PrinterState(
-            state=PrinterStatus.PRINTING,
+            state=PrinterStatus.IDLE if self.cancelled else PrinterStatus.PRINTING,
             connected=True,
             tool_temp_actual=220.0,
             tool_temp_target=220.0,

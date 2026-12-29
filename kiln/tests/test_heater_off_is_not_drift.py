@@ -9,6 +9,7 @@ moves far.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 from typing import Any
@@ -99,7 +100,8 @@ class _Clock:
 
 
 class _Printer:
-    """A printer that reports the reading the test gives it."""
+    """A printer that reports the reading the test gives it, and shows a
+    cancel it took: the same reading, with no print running."""
 
     def __init__(self) -> None:
         self.reading = _reading()
@@ -110,6 +112,7 @@ class _Printer:
 
     def cancel_print(self) -> None:
         self.cancelled += 1
+        self.reading = dataclasses.replace(self.reading, state=PrinterStatus.IDLE)
 
 
 class _Registry:

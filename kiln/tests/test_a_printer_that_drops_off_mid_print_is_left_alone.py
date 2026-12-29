@@ -414,8 +414,10 @@ class OneAfterAnother(APrinterDay):
         return super().get_state()
 
     def cancel_print(self) -> PrintResult:
-        said = super().cancel_print()
-        came_to = self.cancels.pop(0) if self.cancels else said
+        if not self.cancels:
+            return super().cancel_print()
+        came_to = self.cancels.pop(0)
+        self._told("cancel")()
         if isinstance(came_to, Exception):
             raise came_to
         return came_to

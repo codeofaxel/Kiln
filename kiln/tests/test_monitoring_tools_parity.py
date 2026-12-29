@@ -303,8 +303,10 @@ class TestPrintWatcherAutoCancel:
         from kiln.server import _PrintWatcher
 
         adapter = MagicMock()
-        adapter.get_state.return_value = PrinterState(
-            connected=True, state=PrinterStatus.PRINTING,
+        # Printing until it takes the cancel, then stopped.
+        adapter.get_state.side_effect = lambda: PrinterState(
+            connected=True,
+            state=PrinterStatus.IDLE if adapter.cancel_print.called else PrinterStatus.PRINTING,
         )
         # First poll: 20%, second poll: 30% (above 25% threshold)
         adapter.get_job.side_effect = [

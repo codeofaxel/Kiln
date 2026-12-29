@@ -13764,12 +13764,8 @@ def _cancel_print_on(
     # whatever is left watching — in another process, where an in-memory
     # flag stamped with a monotonic clock means nothing.  One helper serves
     # every door that deliberately ends a print.
-    try:
-        from kiln.auto_record_hook import note_cancel_requested
-
-        note_cancel_requested(adapter)
-    except Exception as exc:  # pragma: no cover — best-effort
-        logger.debug("cancel_print: note_cancel_requested failed: %s", exc)
+    # ``shown.cancel_print`` below is where it is filed: just before the command,
+    # and again after each of its own readings of the printer.
 
     # A cancel that keeps the heaters on is how a resume begins: where the
     # print had got to stays on record for it (kiln.print_progress).
@@ -13777,7 +13773,7 @@ def _cancel_print_on(
     from kiln.printers import shown
 
     with kept_through_cancel() if preserve_temperatures else contextlib.nullcontext():
-        result = shown.cancel(adapter)
+        result = shown.cancel_print(adapter)
 
     if shown.not_shown(result):
         # The printer took the cancel and has not shown the print stopped.
@@ -14568,7 +14564,7 @@ def _pause_print_on(
 
     from kiln.printers import shown
 
-    result = shown.pause(adapter)
+    result = shown.pause_print(adapter)
 
     # A pause the printer turned down, or has not shown, holds nothing: it
     # may still be printing.

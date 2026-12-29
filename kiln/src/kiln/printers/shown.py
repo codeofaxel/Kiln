@@ -1,13 +1,13 @@
 """A cancel or a pause is a success only once the printer shows it.
 
-:func:`cancel` and :func:`pause` send the command and then read the printer.
+:func:`cancel_print` and :func:`pause_print` send the command and then read the printer.
 The answer is the printer's own only when its reading agrees: a printer that
 took the command and goes on saying it prints, or that cannot be read, gets
 an answer that says so (``success=False``, :data:`CODE_CANCEL_NOT_SHOWN` or
 :data:`CODE_PAUSE_NOT_SHOWN`), never "Print cancelled." or "Print paused.".
 
 Every door that cancels or pauses a print calls these two, never the
-adapter's own ``cancel_print`` / ``pause_print``
+adapter's own methods of the same names
 (``tests/test_a_cancel_or_pause_is_said_only_once_shown.py`` reads the
 callers from the source).
 """
@@ -152,7 +152,7 @@ def pause_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     )
 
 
-def cancel(adapter: Any) -> PrintResult:
+def cancel_print(adapter: Any) -> PrintResult:
     """Cancel the print on *adapter*: the printer's own answer once it shows
     the print stopped, and an answer that says it does not otherwise.
 
@@ -169,7 +169,7 @@ def cancel(adapter: Any) -> PrintResult:
     return CodedPrintResult(success=False, message=why, code=CODE_CANCEL_NOT_SHOWN)
 
 
-def pause(adapter: Any) -> PrintResult:
+def pause_print(adapter: Any) -> PrintResult:
     """Pause the print on *adapter*: the printer's own answer once it shows
     the print paused, and an answer that says it does not otherwise.
 

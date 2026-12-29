@@ -808,6 +808,11 @@ class TestJobControl:
         mock_adapter.cancel_print.assert_called_once()
 
     def test_pause_json(self, runner, mock_adapter, config_file):
+        # Printing until it takes the pause, then paused.
+        mock_adapter.get_state.side_effect = lambda: PrinterState(
+            state=PrinterStatus.PAUSED if mock_adapter.pause_print.called else PrinterStatus.PRINTING,
+            connected=True,
+        )
         p1, p2, p3 = _patch_adapter(mock_adapter, config_file)
         with p1, p2, p3:
             result = runner.invoke(cli, ["pause", "--json"])

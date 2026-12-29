@@ -555,9 +555,11 @@ class TestWatchPrintCancelAt:
         from kiln.server import _watchers, watch_print, watch_print_status
 
         adapter = mock.MagicMock(spec=PrinterAdapter)
-        # Simulate: first poll at 45%, second at 52%
-        adapter.get_state.return_value = PrinterState(
-            connected=True, state=PrinterStatus.PRINTING,
+        # Simulate: first poll at 45%, second at 52%.  Printing until it
+        # takes the cancel, then stopped.
+        adapter.get_state.side_effect = lambda: PrinterState(
+            connected=True,
+            state=PrinterStatus.IDLE if adapter.cancel_print.called else PrinterStatus.PRINTING,
         )
         adapter.get_job.side_effect = [
             JobProgress(completion=45.0),  # initial check
@@ -654,8 +656,10 @@ class TestWatchPrintCancelAt:
         from kiln.server import _watchers, watch_print, watch_print_status
 
         adapter = mock.MagicMock(spec=PrinterAdapter)
-        adapter.get_state.return_value = PrinterState(
-            connected=True, state=PrinterStatus.PRINTING,
+        # Printing until it takes the cancel, then stopped.
+        adapter.get_state.side_effect = lambda: PrinterState(
+            connected=True,
+            state=PrinterStatus.IDLE if adapter.cancel_print.called else PrinterStatus.PRINTING,
         )
         # Already at 80%, cancel_at=50 → should cancel on first poll
         adapter.get_job.return_value = JobProgress(completion=80.0)

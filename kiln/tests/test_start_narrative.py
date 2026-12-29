@@ -214,6 +214,12 @@ class TestTheBridgeCall:
 # ---------------------------------------------------------------------------
 
 
+def _printing_until_canceled(adapter: MagicMock) -> PrinterState:
+    """A real printer's reading: printing, then stopped once it took a cancel."""
+    status = PrinterStatus.IDLE if adapter.cancel_print.called else PrinterStatus.PRINTING
+    return PrinterState(connected=True, state=status)
+
+
 class TestTheCancelField:
     def test_the_cancel_line_is_generic_about_where_the_cutter_sits(self):
         line = GENERIC_BAMBU_CANCEL.lower()
@@ -236,6 +242,7 @@ class TestTheCancelField:
         adapter.name = "bambu"
         adapter._printer_model = "bambu_a1"
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
+        adapter.get_state.side_effect = lambda: _printing_until_canceled(adapter)
         adapter.capabilities.cancel_during_calibration_faults = False
         with mock.patch.object(server, "_stop_print_watchdog"), mock.patch.object(
             server, "_is_heater_watchdog_machine", return_value=False
@@ -251,6 +258,7 @@ class TestTheCancelField:
         adapter = MagicMock()
         adapter.name = "moonraker"
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
+        adapter.get_state.side_effect = lambda: _printing_until_canceled(adapter)
         adapter.capabilities.cancel_during_calibration_faults = False
         with mock.patch.object(server, "_stop_print_watchdog"), mock.patch.object(
             server, "_is_heater_watchdog_machine", return_value=False

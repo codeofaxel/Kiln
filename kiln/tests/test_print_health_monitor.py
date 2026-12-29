@@ -31,6 +31,7 @@ from kiln.print_health_monitor import (
     detect_print_phase,
     get_print_health_monitor,
 )
+from kiln.printers.base import PrinterState, PrinterStatus
 
 
 @pytest.fixture(autouse=True)
@@ -360,10 +361,12 @@ class TestAutoPauseHonoring:
         return fake_registry
 
     def _make_adapter(self, *, is_paused: bool = False):
+        """A printer that shows a pause once it took one."""
         adapter = MagicMock()
-        state = MagicMock()
-        state.is_paused = is_paused
-        adapter.get_state.return_value = state
+        before = MagicMock()
+        before.is_paused = is_paused
+        paused = PrinterState(connected=True, state=PrinterStatus.PAUSED)
+        adapter.get_state.side_effect = lambda: paused if adapter.pause_print.called else before
         return adapter
 
     def test_pause_called_when_auto_pause_triggered(self, monkeypatch):
@@ -378,6 +381,7 @@ class TestAutoPauseHonoring:
         assert issue["auto_pause_triggered"] is True
         assert "auto_pause_skipped" not in issue
         assert "auto_pause_error" not in issue
+        assert issue["auto_paused"] is True
         adapter.pause_print.assert_called_once()
 
     def test_pause_skipped_when_KILN_MONITOR_PAUSE_DISABLED_is_true(self, monkeypatch):
@@ -439,7 +443,11 @@ class TestAutoPauseHonoring:
     def test_state_probe_failure_still_attempts_pause(self, monkeypatch):
         # Defensive: if the adapter's get_state() blows up we should
         # still try to pause (better to over-pause than under-pause).
+        # A printer that cannot be read shows no pause, so the pause is
+        # sent and is not recorded as having happened.
         monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)
+        monkeypatch.setattr("kiln.printers.shown.PAUSE_SHOWS_S", 0.3)
+        monkeypatch.setattr("kiln.printers.shown.SHOWS_EVERY_S", 0.05)
         monitor = PrintHealthMonitor()
         self._session(monitor)
         adapter = MagicMock()
@@ -450,8 +458,10 @@ class TestAutoPauseHonoring:
 
         assert issue["auto_pause_triggered"] is True
         assert "auto_pause_skipped" not in issue
-        assert "auto_pause_error" not in issue
         adapter.pause_print.assert_called_once()
+        assert "auto_paused" not in issue
+        assert "took the pause" in issue["auto_pause_error"]
+        assert "has not answered" in issue["auto_pause_error"]
 
     def test_low_confidence_does_not_pause(self, monkeypatch):
         monkeypatch.delenv("KILN_MONITOR_PAUSE_DISABLED", raising=False)
@@ -1622,6 +1632,10 @@ class TestAutoCancel:
         monitor = PrintHealthMonitor()
         session = self._session(monitor, auto_cancel=True)
         adapter = MagicMock()
+        adapter.get_state.side_effect = lambda: PrinterState(
+            connected=True,
+            state=PrinterStatus.IDLE if adapter.cancel_print.called else PrinterStatus.PAUSED,
+        )
         self._patched_registry(monkeypatch, adapter)
 
         report = self._thermal_critical_report(session_id=session.session_id)

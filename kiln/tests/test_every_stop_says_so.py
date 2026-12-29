@@ -157,10 +157,25 @@ def test_every_stop_path_notes_the_cancel(module, symbol):
         source = inspect.getsource(getattr(fn, "fn", getattr(fn, "callback", fn)))
 
     # The CALL, with its bracket — not the bare name, which the import line also carries.
-    assert "note_cancel_requested(" in source, (
+    # A cancel sent through ``shown.cancel`` is noted there (pinned below).
+    assert "note_cancel_requested(" in source or "shown.cancel_print(" in source, (
         f"{module}{'.' + symbol if symbol else ''} ends a print without "
         "noting the cancel — its stops will record as successes"
     )
+
+
+def test_the_cancel_every_door_sends_notes_it_before_the_command(monkeypatch):
+    """``shown.cancel`` is what most doors call; the note is its first act."""
+    from unittest.mock import MagicMock
+
+    from kiln.printers import shown
+
+    order: list[str] = []
+    monkeypatch.setattr(hook, "note_cancel_requested", lambda adapter: order.append("noted"))
+    adapter = MagicMock()
+    adapter.cancel_print.side_effect = lambda: order.append("sent") or PrintResult(success=False, message="no")
+    shown.cancel_print(adapter)
+    assert order == ["noted", "sent"]
 
 
 def test_the_cancel_tool_still_routes_through_the_engine():
@@ -682,9 +697,12 @@ def test_cancelling_in_the_window_says_what_to_expect(monkeypatch):
         connected=True, state=PrinterStatus.PRINTING,
     )
     adapter.get_job.return_value = _job(0, 0.0)
-    adapter.cancel_print.return_value = PrintResult(
-        success=True, message="Print cancelled.",
-    )
+
+    def _takes_the_cancel():
+        adapter.get_state.return_value = PrinterState(connected=True, state=PrinterStatus.IDLE)
+        return PrintResult(success=True, message="Print cancelled.")
+
+    adapter.cancel_print.side_effect = _takes_the_cancel
 
     def _fixed():
         return adapter

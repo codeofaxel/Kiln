@@ -452,7 +452,7 @@ def test_no_door_cancels_or_pauses_a_printer_without_reading_it_after() -> None:
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("cancel_print", "pause_print")
-                and not (isinstance(node.func.value, ast.Name) and node.func.value.id in ("server", "_srv"))
+                and not (isinstance(node.func.value, ast.Name) and node.func.value.id in ("server", "_srv", "shown"))
             ):
                 direct.append(f"{path.relative_to(SRC)}:{node.lineno} .{node.func.attr}()")
     assert direct == []

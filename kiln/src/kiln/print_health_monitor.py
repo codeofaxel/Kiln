@@ -1461,7 +1461,7 @@ class PrintHealthMonitor:
 
         tracker.cancel_tries += 1
         try:
-            answer = shown.cancel(adapter)
+            answer = shown.cancel_print(adapter)
         except Exception as exc:
             why = _plain_words.sentence(exc)
         else:

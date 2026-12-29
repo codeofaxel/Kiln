@@ -4379,7 +4379,7 @@ def cancel(ctx: click.Context, json_mode: bool) -> None:
         # requested is what makes it so -- so this reads like the others.
         from kiln.printers import shown
 
-        result = shown.cancel(adapter)
+        result = shown.cancel_print(adapter)
         click.echo(format_action("cancel", result.to_dict(), json_mode=json_mode))
         if not result.success:
             sys.exit(2 if shown.not_shown(result) else 1)
@@ -4467,7 +4467,7 @@ def pause(ctx: click.Context, json_mode: bool) -> None:
         adapter = _get_adapter_from_ctx(ctx)
         from kiln.printers import shown
 
-        result = shown.pause(adapter)
+        result = shown.pause_print(adapter)
         click.echo(format_action("pause", result.to_dict(), json_mode=json_mode))
         if not result.success:
             sys.exit(2 if shown.not_shown(result) else 1)

@@ -441,6 +441,22 @@ class TestStartPrint:
 # cancel_print()
 # ---------------------------------------------------------------------------
 
+def _reads_like_a_printer(adapter, **targets):
+    """Give *adapter* a real printer's readings: printing, then stopped once
+    it took a cancel, or paused once it took a pause."""
+
+    def get_state():
+        if adapter.cancel_print.called:
+            status = PrinterStatus.IDLE
+        elif adapter.pause_print.called:
+            status = PrinterStatus.PAUSED
+        else:
+            status = PrinterStatus.PRINTING
+        return PrinterState(connected=True, state=status, **targets)
+
+    adapter.get_state.side_effect = get_state
+
+
 class TestCancelPrint:
     """Tests for the cancel_print MCP tool."""
 
@@ -448,6 +464,7 @@ class TestCancelPrint:
     def test_success(self, mock_get_adapter):
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
+        _reads_like_a_printer(adapter)
         mock_get_adapter.return_value = adapter
 
         result = server_cancel_print()
@@ -468,10 +485,7 @@ class TestCancelPrint:
         targets after the cancel instead of letting the printer cool to idle."""
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
-        state = MagicMock()
-        state.tool_temp_target = 220.0
-        state.bed_temp_target = 65.0
-        adapter.get_state.return_value = state
+        _reads_like_a_printer(adapter, tool_temp_target=220.0, bed_temp_target=65.0)
         mock_get_adapter.return_value = adapter
 
         result = server_cancel_print(preserve_temperatures=True)
@@ -488,10 +502,7 @@ class TestCancelPrint:
         """Nothing to restore if both targets are already 0."""
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
-        state = MagicMock()
-        state.tool_temp_target = 0
-        state.bed_temp_target = 0
-        adapter.get_state.return_value = state
+        _reads_like_a_printer(adapter, tool_temp_target=0, bed_temp_target=0)
         mock_get_adapter.return_value = adapter
 
         result = server_cancel_print(preserve_temperatures=True)
@@ -506,11 +517,12 @@ class TestCancelPrint:
         """Without the opt-in, cancel_print does not re-assert temperature
         targets — the printer cools to idle.
 
-        get_state() is called once during cancel, but no set_*_temp calls
+        The printer's state is read during cancel, but no set_*_temp calls
         fire and no preserved_temperatures field is returned.
         """
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.cancel_print.return_value = PrintResult(success=True, message="Print cancelled.")
+        _reads_like_a_printer(adapter)
         mock_get_adapter.return_value = adapter
 
         result = server_cancel_print()  # default: preserve_temperatures=False
@@ -532,6 +544,7 @@ class TestPausePrint:
     def test_success(self, mock_get_adapter):
         adapter = MagicMock(spec=OctoPrintAdapter)
         adapter.pause_print.return_value = PrintResult(success=True, message="Print paused.")
+        _reads_like_a_printer(adapter)
         mock_get_adapter.return_value = adapter
 
         result = server_pause_print()

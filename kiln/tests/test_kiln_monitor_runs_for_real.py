@@ -183,6 +183,7 @@ class TestAPauseIsSaidOnlyOnceItHappened:
         class Asked(APrinterDay):
             def pause_print(self) -> PrintResult:
                 said.append(auto_pause_in_words(monitor.get_latest_signals("voron")["auto_pause"]))
+                self.days = [PrinterStatus.PAUSED]
                 return super().pause_print()
 
         monitor, _ = self._watch(monkeypatch, Asked(PRINTING))
