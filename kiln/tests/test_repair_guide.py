@@ -380,7 +380,7 @@ class TestAFaultCode:
     @pytest.mark.parametrize("typed, sent", [
         ("FB2864", "FB2864"), ("[FB2864]", "FB2864"), ("fb2864", "fb2864"), ("FS2843", "FS2843"),
         ("key864", "key864"), ("key843", "key843"), ("E0500", "E0500"), ("12608", "12608"),
-        ("the screen says FB2864", "FB2864"),
+        ("Key 864", "Key864"), ("key-864", "key864"), ("FS 2864", "FS2864"), ("  FB2864 ", "FB2864"),
     ])
     def test_a_code_written_another_makers_way_is_asked_about_as_typed(self, served, typed, sent):
         out = rg.repair_guide(MODEL, plan_only=True, hms_code=typed)
@@ -391,11 +391,19 @@ class TestAFaultCode:
         served.guide = None
         out = rg.repair_guide(MODEL, hms_code="FS2843")
         assert out["success"] is True and out["guide"] is None and out["hms_code"] == "FS2843"
+        assert "none for this code" in out["kiln_note"]
+        assert "none for this topic" in rg.repair_guide(MODEL, topic="lubrication")["kiln_note"]
 
-    @pytest.mark.parametrize("typed", ["", "  ", "[]", "--"])
-    def test_nothing_typed_is_still_asked_what_to_repair(self, served, typed):
+    @pytest.mark.parametrize("typed", [
+        "", "  ", "[]", "--", "hello", "the screen says FB2864", "serial 2864", "serial: 01P00A123456789",
+        "192.168.1.10", "adam@x9.com", "password=hunter2", "aa:bb:cc:11:22:33", "benchy_v2.3mf",
+        "28.64 mm", "v2", "3mf", "layer 12", "2 days ago", "PLA-CF 0.4", "FB2864 FS2843", "FB28641234",
+        "\u0662\u0668\u0666\u0664", "FB\u00b2864", "\uff26\uff22\uff12\uff18\uff16\uff14", "FB2864\nserial 01P00A",
+    ])
+    def test_anything_but_a_whole_code_is_asked_what_to_repair_and_nothing_is_sent(self, served, typed):
         out = rg.repair_guide(MODEL, hms_code=typed)
         assert out["success"] is False and out["error"]["code"] == "INVALID_INPUT"
+        assert served.asked == {}
 
 
 class TestNoGuideIsAnswered:

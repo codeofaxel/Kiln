@@ -47,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -476,18 +477,19 @@ def _offer_the_mark(topic: Any, model: str, printer_name: str | None) -> dict[st
     }
 
 
-#: The longest code sent on as typed.
-_TYPED_CODE_MAX = 24
+#: A fault code as other makers write one: up to three letters, then three to
+#: five digits, a space or a dash between them at most.
+_TYPED_CODE = re.compile(r"\[?\s*([A-Za-z]{0,3})[ -]?([0-9]{3,5})\s*\]?")
 
 
 def _code_as_typed(said: str) -> str:
-    """A code written another maker's way, as the person typed it.
+    """A code written another maker's way, when that is all the person typed.
 
-    The word with a digit in it, letters and digits only; ``""`` when nothing
-    typed has a digit.  Kiln's servers say whether it is a code they know.
+    ``""`` for anything else -- a sentence, an address, a name, a number with a
+    point in it -- so the door asks and nothing typed by mistake is sent on.
     """
-    words = ["".join(c for c in word if c.isalnum()) for word in str(said or "").split()]
-    return next((word[:_TYPED_CODE_MAX] for word in words if any(c.isdigit() for c in word)), "")
+    shaped = _TYPED_CODE.fullmatch(str(said or "").strip())
+    return f"{shaped.group(1)}{shaped.group(2)}" if shaped else ""
 
 
 def run_repair_guide(
@@ -578,7 +580,8 @@ def run_repair_guide(
             payload["maker"] = cover.get("maker")
             payload["kiln_note"] = (
                 f"{cover.get('maker')} publishes {cover.get('count')} guide(s) Kiln can step through for this "
-                f"model ({', '.join(cover.get('topics') or [])}), none for this topic."
+                f"model ({', '.join(cover.get('topics') or [])}), none for this "
+                f"{'topic' if topic.strip() or not code else 'code'}."
             )
         elif (cover and cover.get("maker_index_url")) or (maker_name and index_url):
             # kiln-pro knows the maker's maintenance page for THIS model;
