@@ -128,6 +128,60 @@ class TestTheStartUpDoor:
         assert not [s for s in sp._pending_nudges if "cannot drive" in s or "not been tried" in s]
 
 
+class TestASentenceStaysWithItsOwnPrinter:
+    """A printer Kiln read from the config at start has a sentence waiting.
+    Setting another one up says nothing of it, and it is still said later."""
+
+    UNTRIED = "bambu_p3c"
+
+    def _register(self, server, monkeypatch, tmp_path, printer_type, model, name="new-one"):
+        monkeypatch.setattr(server, "_check_auth", lambda *_a, **_k: None)
+        monkeypatch.setattr("kiln.cli.config.get_config_path", lambda: tmp_path / "config.yaml")
+        if printer_type == "creality":
+            monkeypatch.setattr(
+                "kiln.printers.creality.CrealityAdapter._resolve_moonraker_url",
+                lambda self, *_a, **_k: "http://127.0.0.1:9",
+            )
+        result = server.register_printer(
+            name=name, printer_type=printer_type, host="127.0.0.1:9", printer_model=model,
+            persist=False, verify_connection=False,
+            **({"api_key": "12345678", "serial": "32X00A1"} if printer_type == "bambu" else {"api_key": "k"}),
+        )
+        assert result["success"], result
+        return result
+
+    @pytest.mark.parametrize(
+        ("printer_type", "model"),
+        [
+            ("creality", "K2 Plus"),
+            ("moonraker", "voron_2"),
+            ("octoprint", "ender3"),
+            ("prusalink", "prusa_mk4"),
+            ("bambu", "bambu_a1"),
+        ],
+    )
+    def test_registering_another_printer_does_not_name_it(self, printer_type, model, monkeypatch, tmp_path):
+        server = pytest.importorskip("kiln.server")
+        sp.warm_profile(self.UNTRIED)
+        result = self._register(server, monkeypatch, tmp_path, printer_type, model)
+        assert "P3C" not in result["message"] and "P3C" not in (result.get("limits_note") or "")
+        assert "P3C" in sp.pending_limits_nudge()
+
+    def test_registering_that_printer_says_it(self, monkeypatch, tmp_path):
+        server = pytest.importorskip("kiln.server")
+        sp.warm_profile("bambu_h3c")
+        sp.warm_profile(self.UNTRIED)
+        result = self._register(server, monkeypatch, tmp_path, "bambu", self.UNTRIED)
+        assert "Kiln supports the Bambu Lab P3C" in result["limits_note"]
+        assert "H3C" not in result["message"]
+
+    def test_setting_another_printers_model_does_not_name_it(self, config):
+        sp.warm_profile(self.UNTRIED)
+        out = set_printer_model("core one", printer_name="prusa", config_path=config)
+        assert out["applied"] and "P3C" not in out["message"]
+        assert "P3C" in sp.pending_limits_nudge()
+
+
 class TestAFailedConnectionOnAnUntriedPrinter:
     """A connection that fails on a model Kiln has not tried may be Kiln's
     own fault, and its owner is asked to say what happened."""

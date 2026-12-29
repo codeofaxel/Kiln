@@ -18391,7 +18391,7 @@ def register_printer(
             apply_declared_model(adapter, {"printer_model": live_model})
             from kiln.safety_profiles import pending_limits_nudge
 
-            limits_note = pending_limits_nudge()
+            limits_note = pending_limits_nudge(live_model)
             from kiln.printer_profile_ids import resolve_declared_model
 
             resolved, close = resolve_declared_model(live_model)

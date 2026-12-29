@@ -178,9 +178,10 @@ _local_overrides_loaded: bool = False
 _roster: dict[str, str] = {}
 
 #: Printers this process has already minted a limits nudge for, and the
-#: nudges not yet spoken.  See :func:`warm_profile`.
+#: nudges not yet spoken, oldest first, each with the printer it is about.
+#: See :func:`warm_profile`.
 _nudged: set[str] = set()
-_pending_nudges: list[str] = []
+_pending_nudges: dict[str, str] = {}
 
 #: ``{profile_id: {variant_id: {field: value, ...}}}`` — curated only.
 #: The sole source of a number that is HIGHER than a base curated limit.
@@ -1105,7 +1106,7 @@ def _mint_support_note(normalized: str) -> None:
         sentence = None
     _nudged.add(marker)
     if sentence:
-        _pending_nudges.append(sentence)
+        _pending_nudges[sentence] = normalized
 
 
 def warm_profile(printer_id: str) -> str | None:
@@ -1160,7 +1161,7 @@ def warm_profile(printer_id: str) -> str | None:
             "changes until you do."
         )
         _nudged.add(normalized)
-        _pending_nudges.append(sentence)
+        _pending_nudges[sentence] = normalized
         return sentence
     if profile.id != "default" or normalized == "default":
         return None
@@ -1185,7 +1186,7 @@ def warm_profile(printer_id: str) -> str | None:
             )
             _count_resignin()
             _nudged.add(normalized)
-            _pending_nudges.append(sentence)
+            _pending_nudges[sentence] = normalized
             return sentence
         # Once per printer model per install (kiln.signin_offer), not once
         # per server start: an install that stays signed out heard it.
@@ -1226,7 +1227,7 @@ def warm_profile(printer_id: str) -> str | None:
             "print start is."
         )
     _nudged.add(normalized)
-    _pending_nudges.append(sentence)
+    _pending_nudges[sentence] = normalized
     return sentence
 
 
@@ -1235,15 +1236,28 @@ def take_pending_sentence(sentence: str | None) -> bool:
     when it was.  For a door that says one particular sentence itself and
     must not hand it out a second time under another name."""
     if sentence and sentence in _pending_nudges:
-        _pending_nudges.remove(sentence)
+        del _pending_nudges[sentence]
         return True
     return False
 
 
-def pending_limits_nudge() -> str | None:
-    """The oldest unspoken limits nudge, or ``None``.  Taking it is saying
-    it: a sentence leaves this list once."""
-    return _pending_nudges.pop(0) if _pending_nudges else None
+def pending_limits_nudge(printer_id: str | None = None) -> str | None:
+    """What is waiting to be said about *printer_id*, or ``None``.  Taking it
+    is saying it: a sentence leaves the queue once.
+
+    A door that sets one printer up names it and is handed that printer's
+    sentences only; the others stay waiting.  A door that speaks for the
+    whole install names none and is handed the oldest sentence.
+    """
+    if printer_id is None:
+        sentence = next(iter(_pending_nudges), None)
+        waiting = [sentence] if sentence else []
+    else:
+        key = _normalize(str(printer_id))
+        waiting = [sentence for sentence, about in _pending_nudges.items() if about == key]
+    for sentence in waiting:
+        del _pending_nudges[sentence]
+    return " ".join(waiting) or None
 
 
 #: Human names for the sentence in :func:`limits_provenance_note`.  The

@@ -727,7 +727,7 @@ def set_printer_model(
 
         warm_profile(key)
         take_pending_sentence(said_support)
-        limits_note = pending_limits_nudge()
+        limits_note = pending_limits_nudge(key)
     except Exception:  # noqa: BLE001 -- a setup never fails over the record
         limits_note = None
     if limits_note:
