@@ -370,14 +370,6 @@ def usable_hardware_id(value: Any) -> str | None:
     return text
 
 
-def names_one_machine(value: Any) -> bool:
-    """Whether an id a board reports names one machine.  A serial number
-    handed over without its leading zeros is judged with them."""
-    text = str(value or "").strip()
-    whole = text.zfill(8) if text and set(text.lower()) <= set("0123456789abcdef") else text
-    return usable_hardware_id(whole) is not None
-
-
 def saved_hardware_id(adapter: Any) -> tuple[str, str] | None:
     """``(source, id)`` saved in this computer's config for the printer at
     *adapter*'s address, or ``None``.  Read from the saved entries of the

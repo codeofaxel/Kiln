@@ -663,10 +663,10 @@ class _Identity:
 def _names_one_machine(machine_id: Any) -> str:
     """*machine_id* as one that names a single machine, or ``""`` when a board
     fills it in with nothing of its own ("0", "unknown")."""
-    from kiln.machine_repairs import names_one_machine
+    from kiln.machine_repairs import usable_hardware_id
 
     text = str(machine_id or "").strip()
-    return text if names_one_machine(text) else ""
+    return text if usable_hardware_id(text) else ""
 
 
 def _printer_identity(entry: dict[str, Any]) -> _Identity | None:
