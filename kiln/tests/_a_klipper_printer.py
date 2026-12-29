@@ -32,6 +32,9 @@ class Klipper(BaseHTTPRequestHandler):
             self.server.told.append(" ".join([self.path, sent]).strip())  # type: ignore[attr-defined]
         if path == "/printer/emergency_stop" and not self.server.deaf:  # type: ignore[attr-defined]
             self.server.klippy = "shutdown"  # type: ignore[attr-defined]
+        took = {"/printer/print/cancel": "cancelled", "/printer/print/pause": "paused"}.get(path)
+        if took and self.command != "GET" and self.server.doing in ("printing", "paused"):  # type: ignore[attr-defined]
+            self.server.doing = took  # type: ignore[attr-defined]
         klippy = self.server.klippy  # type: ignore[attr-defined]
         status = {
             "print_stats": {"state": self.server.doing, "filename": "part.gcode", "print_duration": 60, "total_duration": 60},  # type: ignore[attr-defined]

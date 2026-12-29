@@ -181,41 +181,58 @@ def _answer_within(seconds: float, send: Callable[[], Any]) -> Any:
     return answers[0]
 
 
+#: The words that open what :func:`stop_not_shown` says: the stop reached the printer.
+TOOK_THE_STOP = "took the emergency stop"
+
+
 def stop_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     """Why a printer that took a stop is not known to have stopped, for a
-    person, or ``None`` as soon as it reads as no longer printing.
+    person, or ``None`` as soon as it reads as stopped.
 
     Read for at most :data:`_STOP_SHOWS_S`, and never past *before* on the
-    monotonic clock.  A printer that goes on saying it prints, or that cannot
-    be read, has not confirmed its stop.
+    monotonic clock.  Only a reading that says the print is over counts; a
+    printer that goes on saying it prints, that cannot be read, or whose
+    reading is not one Kiln knows has not confirmed its stop.
     """
-    from kiln.printers.base import PrinterStatus, nothing_behind
+    from kiln.printers.base import PrinterStatus, looking_only, nothing_behind
+
+    def look() -> Any:
+        with looking_only():
+            return adapter.get_state()
+
+    _STOP_SHOWN = {PrinterStatus.IDLE, PrinterStatus.ERROR, PrinterStatus.CANCELLING, PrinterStatus.OFFLINE}
+    _SAYS_NOTHING = {PrinterStatus.STALE, PrinterStatus.UNAUTHORIZED, PrinterStatus.CONNECTION_LIMIT}
 
     until = min(time.monotonic() + _STOP_SHOWS_S, before)
     said = "it has not answered since"
+    looked = False
     while (left := until - time.monotonic()) > 0:
+        if looked and left < _STOP_SHOWS_EVERY_S / 2:
+            break  # too little time left for a reading: the last one stands
+        looked = True
         try:
-            state = _answer_within(left, adapter.get_state)
+            state = _answer_within(left, look)
         except Exception as exc:  # noqa: BLE001 -- a printer that cannot be read has confirmed nothing
             logger.debug("printer not read after a stop: %s", exc)
             said = "it has not answered since"
         else:
             status = getattr(state, "state", None)
-            if status is PrinterStatus.PRINTING:
+            unread = not isinstance(status, PrinterStatus) or status in _SAYS_NOTHING
+            if unread or (getattr(state, "cause", None) and not nothing_behind(state)):
+                said = "it has not answered since"
+            elif status in _STOP_SHOWN:
+                return None
+            elif status is PrinterStatus.PRINTING:
                 said = "it still says it is printing"
             elif status is PrinterStatus.PAUSED:
                 said = "it still says its print is paused, not stopped"
             elif status is PrinterStatus.BUSY:
                 said = "it still says it is busy"
-            elif status is PrinterStatus.UNKNOWN:
-                said = "it does not say whether it stopped"
-            elif status is PrinterStatus.STALE or (getattr(state, "cause", None) and not nothing_behind(state)):
-                said = "it has not answered since"
             else:
-                return None
+                said = "it does not say whether it stopped"
         time.sleep(max(0.0, min(_STOP_SHOWS_EVERY_S, until - time.monotonic())))
     return (
-        f"The printer took the emergency stop, but {said}. Stop it at the machine now, with its own screen or "
+        f"The printer {TOOK_THE_STOP}, but {said}. Stop it at the machine now, with its own screen or "
         "its power switch."
     )
 

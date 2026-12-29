@@ -410,8 +410,8 @@ def test_the_terminal_ends_with_1_for_a_command_the_printer_turns_down(word, mon
 
 
 def test_a_cancel_from_a_kiln_that_has_only_just_met_the_printer_keeps_its_note(monkeypatch) -> None:
-    """The first reading of a printing printer drops the note that an ending
-    was asked for; a cancel keeps it through its own readings."""
+    """A first ordinary reading of a printing printer drops the note that an
+    ending was asked for; the readings a cancel takes are looks only."""
     from kiln.auto_record_hook import cancel_intent_pending
     from kiln.printers.base import outcome_printer_name
 
@@ -421,18 +421,34 @@ def test_a_cancel_from_a_kiln_that_has_only_just_met_the_printer_keeps_its_note(
     assert cancel_intent_pending(outcome_printer_name(printer)), "a cancel that lands late is still a cancel"
 
 
-def test_a_cancel_from_a_kiln_that_has_only_just_met_the_printer_is_recorded_as_a_cancel(monkeypatch) -> None:
-    import kiln.auto_record_hook as hook
+@pytest.mark.parametrize("word", ["cancel", "pause"])
+@pytest.mark.parametrize("reads", [PrinterStatus.PRINTING, PrinterStatus.IDLE, PrinterStatus.PAUSED])
+def test_the_looks_a_cancel_or_a_pause_takes_change_no_record_of_the_print(word, reads, monkeypatch) -> None:
+    """The print's ending is written down by whatever watched the print,
+    with the note the cancel left: never by the look that followed it."""
+    import kiln.printers.base as base
 
-    spent: list[bool] = []
-    spend = hook._HOOK_STATE.consume_cancel_intent
-    monkeypatch.setattr(
-        hook._HOOK_STATE, "consume_cancel_intent", lambda name: spent.append(spend(name)) or spent[-1],
-    )
-    printer = _Printer(PrinterStatus.PRINTING, PrinterStatus.PRINTING, PrinterStatus.IDLE)
-    result = _typed(printer, monkeypatch, "cancel", "--json")
-    assert result.exit_code == 0
-    assert spent == [True], "the ending this Kiln saw was one it had asked for"
+    fed: list[Any] = []
+    monkeypatch.setattr(base, "_feed_outcome_lifecycle", lambda *a, **k: fed.append(a))
+    printer = _Printer(PrinterStatus.PRINTING, reads)
+    _typed(printer, monkeypatch, word, "--json")
+    assert printer.readings >= 2 and fed == []
+    printer.get_state()
+    assert len(fed) == 1, "an ordinary reading still feeds the record"
+
+
+def test_the_looks_after_an_emergency_stop_change_no_record_of_the_print(monkeypatch) -> None:
+    import kiln.printers.base as base
+    from kiln import emergency
+
+    fed: list[Any] = []
+    monkeypatch.setattr(base, "_feed_outcome_lifecycle", lambda *a, **k: fed.append(a))
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_S", 0.2)
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_EVERY_S", 0.05)
+    printer = _Printer(PrinterStatus.PRINTING)
+    printer.told = True
+    assert "still says it is printing" in (emergency.stop_not_shown(printer) or "")
+    assert printer.readings >= 2 and fed == []
 
 
 # ---------------------------------------------------------------------------

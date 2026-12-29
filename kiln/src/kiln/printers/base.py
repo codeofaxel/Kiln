@@ -206,6 +206,20 @@ _READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
 #: True while a stop is being sent (:func:`sending_a_stop`).
 _SENDING_A_STOP: ContextVar[bool] = ContextVar("kiln_sending_a_stop", default=False)
 
+_LOOKING_ONLY: ContextVar[bool] = ContextVar("kiln_looking_only", default=False)
+
+
+@contextlib.contextmanager
+def looking_only():
+    """A status reading taken inside this block changes no record of the
+    print: it is a look at what a command did, and the print's ending is
+    written down by whatever was watching the print."""
+    token = _LOOKING_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _LOOKING_ONLY.reset(token)
+
 
 @contextlib.contextmanager
 def sending_a_stop():
@@ -3411,6 +3425,8 @@ class PrinterAdapter(ABC):
             def _observed_get_state(self):
                 read_at = time.monotonic()
                 state = state_original(self)
+                if _LOOKING_ONLY.get():
+                    return state
                 try:
                     _feed_outcome_lifecycle(self, state, read_at=read_at)
                 except Exception:  # noqa: BLE001 — bookkeeping never breaks status

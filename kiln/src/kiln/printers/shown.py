@@ -6,6 +6,9 @@ took the command and goes on saying it prints, or that cannot be read, gets
 an answer that says so (``success=False``, :data:`CODE_CANCEL_NOT_SHOWN` or
 :data:`CODE_PAUSE_NOT_SHOWN`), never "Print cancelled." or "Print paused.".
 
+The readings are looks only (:func:`kiln.printers.base.looking_only`):
+they change no record of the print.
+
 Every door that cancels or pauses a print calls these two, never the
 adapter's own methods of the same names
 (``tests/test_a_cancel_or_pause_is_said_only_once_shown.py`` reads the
@@ -62,10 +65,11 @@ def not_shown(result: Any) -> bool:
 def _reading(adapter: Any, left: float) -> Any:
     """The printer's status now, ``None`` when it could not be read in *left* seconds."""
     from kiln.emergency import _answer_within
+    from kiln.printers.base import looking_only
     from kiln.printers.engagement import internal_read
 
     def read() -> Any:
-        with internal_read():
+        with internal_read(), looking_only():
             return adapter.get_state()
 
     try:
@@ -82,13 +86,6 @@ def _reading(adapter: Any, left: float) -> Any:
     return status if isinstance(status, PrinterStatus) else None
 
 
-def _keep_cancel_noted(adapter: Any) -> None:
-    """A reading can drop the note that this ending was asked for; it is filed again after each one."""
-    from kiln.auto_record_hook import note_cancel_requested
-
-    note_cancel_requested(adapter)
-
-
 def cancel_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     """Why a printer that took a cancel is not known to have stopped its
     print, for a person, or ``None`` as soon as it reads as no longer
@@ -99,9 +96,12 @@ def cancel_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     """
     until = min(time.monotonic() + CANCEL_SHOWS_S, before)
     said = _NOT_ANSWERED
+    looked = False
     while (left := until - time.monotonic()) > 0:
+        if looked and left < SHOWS_EVERY_S / 2:
+            break  # too little time left for a reading: the last one stands
+        looked = True
         status = _reading(adapter, left)
-        _keep_cancel_noted(adapter)
         if status is None or status in _SAYS_NOTHING:
             said = _NOT_ANSWERED
         elif status in _STILL_ON:
@@ -130,7 +130,11 @@ def pause_not_shown(adapter: Any, before: float = float("inf")) -> str | None:
     until = min(time.monotonic() + PAUSE_SHOWS_S, before)
     said = _NOT_ANSWERED
     no_print = 0
+    looked = False
     while (left := until - time.monotonic()) > 0:
+        if looked and left < SHOWS_EVERY_S / 2:
+            break  # too little time left for a reading: the last one stands
+        looked = True
         status = _reading(adapter, left)
         no_print = no_print + 1 if status in _NO_PRINT else 0
         if status is None or status in _SAYS_NOTHING:
@@ -159,7 +163,9 @@ def cancel_print(adapter: Any) -> PrintResult:
     The ending is noted as asked for just before the command, as every
     deliberate stop does.  Raises what the adapter's own cancel raises.
     """
-    _keep_cancel_noted(adapter)
+    from kiln.auto_record_hook import note_cancel_requested
+
+    note_cancel_requested(adapter)
     result = adapter.cancel_print()
     if getattr(result, "success", True) is False:
         return result

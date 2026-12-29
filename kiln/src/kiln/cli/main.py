@@ -4649,7 +4649,7 @@ def _say_the_stop(
     if not missed:
         click.echo(format_response("success", data=data, json_mode=json_mode))
         return
-    from kiln.emergency import NO_STOP_SENT, no_stop_sent
+    from kiln.emergency import NO_STOP_SENT, TOOK_THE_STOP, no_stop_sent
     from kiln.registry import printer_names
 
     def _name(printer: str) -> str:
@@ -4667,12 +4667,21 @@ def _say_the_stop(
 
     held_names = [m for m in missed if (held is None or m in held) and _never_sent(m) is None]
     sentences: list[str] = []
-    if held_names:
-        names = ", ".join(_name(m) for m in held_names)
+
+    def _took_it(printer: str) -> str | None:
+        """The record's own words for a stop the printer took and did not show, else ``None``."""
+        said = next((str(r.get("error") or "") for r in records if r.get("printer_id") == printer), "")
+        return said if TOOK_THE_STOP in said else None
+
+    unreached = [m for m in held_names if _took_it(m) is None]
+    if unreached:
+        names = ", ".join(_name(m) for m in unreached)
         sentences.append(
             f"Kiln could not confirm the emergency stop reached {names}. Kiln will start nothing on "
-            f"{'it' if len(held_names) == 1 else 'them'} until the stop is cleared."
+            f"{'it' if len(unreached) == 1 else 'them'} until the stop is cleared."
         )
+    for took in (m for m in held_names if _took_it(m) is not None):
+        sentences.append(f"{_name(took)}: {_took_it(took)} Kiln will start nothing on it until the stop is cleared.")
     for missed_name in missed:
         if missed_name in held_names:
             continue

@@ -84,7 +84,7 @@ class FakeAdapter:
     ``stop_results`` is what each ``emergency_stop()`` call answers, in order,
     the last one repeating; an exception instance is raised instead.  The
     default answers a bare ``True``, as older doubles do, which the watchdog
-    counts as a confirmed stop.
+    counts as a confirmed stop once the printer's reading shows it.
     """
 
     def __init__(
@@ -92,7 +92,9 @@ class FakeAdapter:
         state: FakeState | None = None,
         job: FakeJob | None = None,
         stop_results: list[object] | None = None,
+        shows_stop: bool = True,
     ):
+        self.shows_stop = shows_stop
         self.state = state if state is not None else FakeState()
         self.job = job if job is not None else FakeJob()
         self.stop_results: list[object] = list(stop_results) if stop_results is not None else [True]
@@ -116,6 +118,8 @@ class FakeAdapter:
         self.emergency_stops += 1
         if isinstance(answer, BaseException):
             raise answer
+        if self.shows_stop and (answer is True or getattr(answer, "success", False) is True):
+            self.state.state = PrinterStatus.ERROR  # a stop it confirms is one it shows
         return answer
 
 
@@ -134,7 +138,7 @@ class FakeClock:
 
 def test_a_stop_the_printer_took_and_prints_on_after_is_sent_again(monkeypatch) -> None:
     monkeypatch.setattr("kiln.emergency._STOP_SHOWS_S", 0.1)
-    adapter = FakeAdapter(state=PrinterState(connected=True, state=PrinterStatus.PRINTING))
+    adapter = FakeAdapter(state=PrinterState(connected=True, state=PrinterStatus.PRINTING), shows_stop=False)
     confirmed, said = _make_watchdog(adapter)[0]._command_stop()
     assert confirmed is False and "still says it is printing" in said
     adapter.state = PrinterState(connected=True, state=PrinterStatus.ERROR)

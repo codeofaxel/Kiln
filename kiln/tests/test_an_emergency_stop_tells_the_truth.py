@@ -388,6 +388,44 @@ def test_a_stop_the_printer_takes_and_does_not_show_is_never_a_success(kind, aft
     assert _kept_as_confirmed() is False
 
 
+@pytest.mark.parametrize("reading", [
+    None, {}, types.SimpleNamespace(), types.SimpleNamespace(state="printing"), types.SimpleNamespace(state="idle"),
+    PrinterState(connected=False, state=PrinterStatus.UNAUTHORIZED),
+    PrinterState(connected=False, state=PrinterStatus.CONNECTION_LIMIT),
+], ids=["nothing", "a dict", "no state", "the word printing", "the word idle", "turned away", "too many connections"])
+def test_a_reading_kiln_does_not_know_never_shows_a_stop(reading, monkeypatch) -> None:
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_S", 0.05)
+    printer = types.SimpleNamespace(get_state=lambda: reading)
+    assert emergency.stop_not_shown(printer) is not None
+
+
+def test_a_printer_that_answered_every_time_is_never_said_to_have_gone_quiet(monkeypatch) -> None:
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_S", 0.5)
+    monkeypatch.setattr(emergency, "_STOP_SHOWS_EVERY_S", 0.05)
+
+    def slow() -> PrinterState:
+        time.sleep(0.12)
+        return PrinterState(connected=True, state=PrinterStatus.PRINTING)
+
+    for _ in range(3):
+        assert "still says it is printing" in (emergency.stop_not_shown(types.SimpleNamespace(get_state=slow)) or "")
+
+
+def test_the_terminal_says_a_stop_the_printer_took_in_the_records_own_words(terminal) -> None:
+    printer = turned_on(deaf=True)
+    try:
+        terminal({"voron": _at(printer)})
+        result = _typed("emergency-stop", "--printer", "voron", "--json")
+        told = _said(result)["error"]["message"]
+        assert result.exit_code == 1
+        assert "took the emergency stop" in told and "still says it is printing" in told
+        assert "could not confirm the emergency stop reached" not in told
+        assert "start nothing on it until the stop is cleared" in told
+    finally:
+        printer.shutdown()
+        printer.server_close()
+
+
 # ---------------------------------------------------------------------------
 # While it is out
 # ---------------------------------------------------------------------------
