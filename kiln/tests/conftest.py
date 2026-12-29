@@ -746,6 +746,24 @@ def _no_print_report_is_owed_from_another_test():
 
 
 @pytest.fixture(autouse=True)
+def _no_app_is_connected_from_another_test():
+    """The app driving this process, as its handshake named it, is kept per
+    process (``kiln.agent_host``), and a print, a queued job and a wait all
+    read it.  A test that connects an app, or records one, would leave it
+    named for every later test in the same worker; a test starts and ends
+    with none.  No-op when ``kiln.agent_host`` was never imported."""
+
+    def forget():
+        reset = getattr(sys.modules.get("kiln.agent_host"), "reset_recorded", None)
+        if reset is not None:
+            reset()
+
+    forget()
+    yield
+    forget()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_print_watchers():
     """No test may inherit a watch an earlier test left running.
 
@@ -1014,6 +1032,40 @@ def _no_session_crosses_a_test():
     shared.unlink(missing_ok=True)
     yield
     shared.unlink(missing_ok=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_design_crosses_a_test():
+    """No test may inherit a design an earlier test left in the shared home.
+
+    The design library is ``~/.kiln/designs``, and _TEST_HOME is one directory
+    for the whole worker.  A print of a model file from outside Kiln keeps the
+    file there as a new design, and many tests print the same small cube, so
+    one test's kept cube made every later print of that cube on the worker a
+    print of a saved design: its row named a design and a version, and its
+    approval said "v1".  What a test adds to the shared library is taken out
+    when the test ends; a design a wider fixture put there before the test
+    stays, and a test that names its own library or home keeps its own.
+    """
+    import shutil
+    from pathlib import Path
+
+    shared = Path(_TEST_HOME) / ".kiln" / "designs"
+
+    def held() -> set[str]:
+        try:
+            return set(os.listdir(shared))
+        except OSError:
+            return set()
+
+    before = held()
+    yield
+    for name in held() - before:
+        added = shared / name
+        if added.is_dir() and not added.is_symlink():
+            shutil.rmtree(added, ignore_errors=True)
+        else:
+            added.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True)

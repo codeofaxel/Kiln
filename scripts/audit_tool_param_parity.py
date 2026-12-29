@@ -84,6 +84,12 @@ PARAM_PARITY_EXEMPT: dict[tuple[str, str], str] = {
         "the printer-free preview by design: it judges commands for a "
         "printer whose model Kiln has not been told; validate_gcode_safe "
         "is its twin that takes printer_id",
+    ("get_started", "printer_id"):
+        "speaks for the whole install, not for one printer: it takes no "
+        "printer input, so it names none and is handed the oldest waiting "
+        "sentence (pending_limits_nudge's own rule for such a door); the "
+        "doors that set one printer up (printer_setup, the server's "
+        "register path) name theirs",
 }
 
 # (tool_name, param) -> one-line note.  KNOWN findings owed a product

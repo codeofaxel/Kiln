@@ -12,6 +12,7 @@ printer still shows of the print before.
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -208,11 +209,13 @@ WHOLE = [
 
 
 class _Clock:
-    """The time every module here reads.  A sleep moves it, and the first one a computer sleeps through moves it on by *asleep*."""
+    """The time every module here reads.  A sleep moves it, and the first one a computer sleeps through moves it on by *asleep*.
+    Only the test's own thread moves it: a thread an earlier test left running sleeps for real."""
 
     def __init__(self) -> None:
         self.began = self.now = float(int(time.time()))
         self.asleep = 0.0
+        self._owner, self._real_sleep = threading.get_ident(), time.sleep
 
     def __call__(self) -> float:
         return self.now
@@ -222,6 +225,9 @@ class _Clock:
         return self.now - self.began
 
     def sleep(self, seconds: float) -> None:
+        if threading.get_ident() != self._owner:
+            self._real_sleep(seconds)
+            return
         self.now += seconds + self.asleep
         self.asleep = 0.0
 

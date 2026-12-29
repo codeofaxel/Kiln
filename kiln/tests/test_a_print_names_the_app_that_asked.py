@@ -24,7 +24,8 @@ from kiln import agent_host, bridge_client, outcome_courier, print_asked_from, s
 from kiln.persistence import get_db
 from kiln.printers.base import PrinterStatus
 from tests import _account_bench
-from tests._approval_bench import FILE, PRINTER, reset
+from tests._a_slicer_program import put
+from tests._approval_bench import FILE, PRINTER, gcode, reset
 from tests._kiln_resume import reset_resume_records
 from tests.test_every_print_reports_its_ending import EVT
 from tests.test_every_yes_reports_its_ending import Bench, _at_a_terminal
@@ -80,11 +81,13 @@ def _sent(at: Bench) -> list[dict[str, Any]]:
     return at.account.sent()
 
 
-def _relayed(at: Bench, **says: Any) -> None:
+def _relayed(at: Bench, computer: Any, **says: Any) -> None:  # noqa: F811
     """Kiln's servers send this computer a print, with what their record of
-    the start says."""
+    the start says.  The print is sliced here, by the stand-in slicer
+    *computer* is given, so it needs none installed."""
     from tests.test_plate_placement_doors import _cube
 
+    put(computer("PrusaSlicer")["PrusaSlicer"], gcode())
     model = _cube(at.folder / "bracket.stl", off=(100.0, 100.0, 0.0))
     sent = bridge_client.handle_relay_request(
         {"request_id": "r1", "tool_name": "slice_and_print", "args": {
@@ -124,7 +127,7 @@ def test_a_print_asked_for_in_a_chat_names_the_chats_app_and_never_the_bridge(at
     _a_terminal_command()
     at.monkeypatch.setenv("CLAUDECODE", "1")
     assert agent_host.connected_app() == "claude-code"
-    _relayed(at, asking_app="gemini")
+    _relayed(at, computer, asking_app="gemini")
     assert _row()["asked_from"] == "gemini"
     _ends(at)
     assert [row["agent_app"] for row in _sent(at)] == ["gemini"]
@@ -135,7 +138,7 @@ def test_a_print_asked_for_in_a_chat_names_the_chats_app_and_never_the_bridge(at
 def test_a_relayed_print_that_names_no_app_names_nobody(at, computer, said):  # noqa: F811
     _a_terminal_command()
     at.monkeypatch.setenv("CLAUDECODE", "1")
-    _relayed(at, **said)
+    _relayed(at, computer, **said)
     assert _row()["asked_from"] is None
     _ends(at)
     (sent,) = _sent(at)
@@ -229,7 +232,7 @@ def test_a_command_nobody_can_speak_for_says_nothing(at, why):
 
 
 def test_a_print_started_on_kilns_page_says_so(at, computer):  # noqa: F811
-    _relayed(at, on_the_page=True)
+    _relayed(at, computer, on_the_page=True)
     assert _row()["asked_from"] == print_asked_from.KILN_PAGE
     _ends(at)
     assert "agent_app" not in _sent(at)[0]

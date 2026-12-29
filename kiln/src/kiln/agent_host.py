@@ -562,11 +562,12 @@ def person_is_in_a_chat_app() -> bool:
 
 
 def reset_recorded() -> None:
-    """Forget that a host was recorded, and any chat app said.  Test
+    """Forget the host that was recorded, and any chat app said.  Test
     isolation only."""
-    global _recorded, _recorded_label, _chat_app, _app  # noqa: PLW0603
+    global _recorded, _recorded_label, _chat_app, _app, _host  # noqa: PLW0603
     _recorded = False
     _recorded_label = ""
     _app = ""
+    _host = None
     _chat_app = ""
     _chat_apps_counted.clear()

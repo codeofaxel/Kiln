@@ -111,6 +111,15 @@ def main(part: int, parts: int, doing: str, only: list[str]) -> None:
             answer = said(done.result(timeout=EACH_TOOL_S + 5))
         except BaseException as exc:  # noqa: BLE001 -- a tool that raised is an answer to report
             answer = f"Traceback {type(exc).__name__}: {exc}"
+        # A pause's hold sends to the printer from a thread of its own, first a moment
+        # after the pause has answered.  Each finishes the round it is in and sends no
+        # more, so what a hold sends is heard under the tool that paused.
+        held = server._pause_keepalive
+        with held._lock:
+            holds = list(held._entries.values())
+        for hold in holds:
+            hold["stop_event"].set()
+            hold["thread"].join(EACH_TOOL_S)
         heard = {"asked": printer.asked[:3], "told": printer.told[:]}  # type: ignore[attr-defined]
         print(json.dumps({"tool": tool, **heard, "said": answer}), flush=True)
 

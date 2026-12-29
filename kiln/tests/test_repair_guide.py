@@ -738,7 +738,8 @@ class TestAPictureIsConfirmedBeforeItIsShown:
         """A maker's site that gives *answer*; the paths it was asked for."""
         import http.client
         import socket
-        import ssl
+
+        from kiln import web_trust
 
         asked = []
 
@@ -752,7 +753,8 @@ class TestAPictureIsConfirmedBeforeItIsShown:
                 return b""
 
         monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(None, None, None, None, ("93.184.216.34", 443))])
-        monkeypatch.setattr(ssl, "create_default_context", lambda: None)
+        # The probe takes its certificate lists from here; the stand-in connection below reads none.
+        monkeypatch.setattr(web_trust, "web_context", lambda: None)
         monkeypatch.setattr(http.client.HTTPSConnection, "__init__", lambda self, *a, **k: None)
         monkeypatch.setattr(http.client.HTTPSConnection, "close", lambda self: None)
         monkeypatch.setattr(http.client.HTTPSConnection, "request",
