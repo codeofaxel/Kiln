@@ -4714,6 +4714,8 @@ class PrinterAdapter(ABC):
             )
         refuse_unless_it_says(state, f"{action} {what}")
         paused = state.effective_state == PrinterStatus.PAUSED
+        if action != "wipe" and (by_itself := self._done_by_the_printer(action)):
+            raise FilamentHandlingUnsupported(by_itself)
 
         window = self._filament_material_window(material, slot)
         temps = self._material_temps_missing(material) if window is None else None
@@ -4773,6 +4775,10 @@ class PrinterAdapter(ABC):
             options=dict(options or {}),
             printer_paused=paused,
         )
+
+    def _done_by_the_printer(self, action: str) -> str | None:
+        """What a person is told where the printer does *action* by itself and Kiln must not; ``None`` anywhere else."""
+        return None
 
     def _filament_material_window(
         self, material: str | None, slot: int | None

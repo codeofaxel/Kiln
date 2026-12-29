@@ -171,6 +171,31 @@ _HEADS_FILAMENT_OBJECT = "print_task_config"
 _HEADS_FILAMENT_FIELDS: tuple[str, ...] = ("filament_exist", "filament_type", "filament_color_rgba")
 #: Klipper objects for feeders that push filament to a head on their own.
 _OWN_FEEDER_OBJECT = "filament_feed"
+#: What a person is told when the printer lists a filament box and does not say whether one is on it.
+_BOX_NOT_READ = (
+    "The printer did not say whether a filament box is on it, so Kiln heated and moved nothing. Try again in a "
+    "moment, or use the Filament page on the printer's own screen."
+)
+#: What a person is told to do instead where a filament box feeds the printer.
+_BOX_FEEDS_IT: dict[str, str] = {
+    "load": (
+        "Kiln did not load filament: this printer feeds and cuts its filament itself, through its filament box, "
+        "and Kiln does not run that box. Nothing was heated or moved. On the printer's own screen, open the "
+        "Filament page, pick the slot (or the spool holder), then tap Load. Some screens call it Extrude."
+    ),
+    "unload": (
+        "Kiln did not unload filament: this printer feeds and cuts its filament itself, through its filament box, "
+        "and pulling it back uncut can jam it on the way. Nothing was heated or moved. On the printer's own "
+        "screen, open the Filament page, pick the slot (or the spool holder), then tap Unload. Some screens call "
+        "it Retract."
+    ),
+    "purge": (
+        "Kiln did not push filament through the nozzle: this printer feeds and cuts its filament itself, through "
+        "its filament box, and Kiln cannot tell whether any is at the nozzle. Nothing was heated or moved. To "
+        "check for a clog, open the Filament page on the printer's own screen, pick the slot (or the spool "
+        "holder), tap Load and watch the nozzle. Some screens call it Extrude."
+    ),
+}
 #: How much of a camera answer is read at a time.
 _CAMERA_CHUNK_BYTES = 8192
 #: How many redirects within its own origin a camera address may take.
@@ -2002,6 +2027,26 @@ class MoonrakerAdapter(PrinterAdapter):
         "load": ("LOAD_FILAMENT", "M701"),
         "unload": ("UNLOAD_FILAMENT", "M702"),
     }
+
+    def _done_by_the_printer(self, action: str) -> str | None:
+        """What a person is told where a filament box is on the printer; raises where it lists one and does not say."""
+        from kiln.printers.creality import _box_slots
+
+        try:
+            objects = _safe_get(self._get_json("/printer/objects/list"), "result", "objects", default=None)
+        except PrinterError:
+            if action == "purge":
+                raise
+            return None  # A load or unload is refused by the unit check it makes next
+        if not isinstance(objects, list) or "box" not in objects:
+            return None
+        try:
+            status = _safe_get(self._get_json("/printer/objects/query", params={"box": ""}), "result", "status", default={})
+        except PrinterError as exc:
+            raise PrinterError(_BOX_NOT_READ, cause=exc, detail=exc.detail) from exc
+        if not isinstance(_safe_get(status, "box", default=None), dict):
+            raise PrinterError(_BOX_NOT_READ)
+        return _BOX_FEEDS_IT[action] if _box_slots(status) else None
 
     def _refuse_if_multi_material(self, action: str) -> None:
         """Refuse when a unit owns the filament path, or when Kiln cannot tell."""

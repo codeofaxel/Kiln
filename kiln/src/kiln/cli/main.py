@@ -13546,6 +13546,22 @@ def _short_reason(why: str, limit: int = 200) -> str:
     return cut.rstrip(",;:-") + "…"
 
 
+def _doctor_feeds_itself(adapter: Any) -> str | None:
+    """The filament_handling line of a printer that loads and unloads by
+    itself, or that could not say whether it does; ``None`` for any other."""
+    from kiln.printers.base import PrinterAdapter, PrinterError
+
+    try:
+        if not isinstance(adapter, PrinterAdapter) or not adapter._done_by_the_printer("load"):
+            return None
+    except PrinterError:
+        return "not checked: the printer did not say whether a filament box is on it"
+    return (
+        "this printer's filament box feeds and cuts its filament by itself — "
+        "load, unload, and purge from the printer's own screen"
+    )
+
+
 def _doctor_filament_where(adapter: Any) -> tuple[str, bool]:
     """``(sentence, warn)`` for the filament_handling line: where a purge goes
     and whether the wipe door works, as the gate decides, not as the presence
@@ -14066,7 +14082,9 @@ def verify(ctx: click.Context, json_mode: bool, deep: bool, bug_report: bool) ->
         #     code) instead of working the touchscreen while Kiln watches.
         if verify_adapter is not None:
             try:
-                if verify_adapter.capabilities.can_handle_filament:
+                if by_itself := _doctor_feeds_itself(verify_adapter):
+                    checks.append({"name": "filament_handling", "ok": True, "warn": True, "detail": by_itself})
+                elif verify_adapter.capabilities.can_handle_filament:
                     # Where the purge goes, and whether the wipe door works,
                     # both hang on the motion gate's verdict for the declared
                     # model -- the same _station_supports the tools consult,
