@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generated": "2026-12-24T16:10:00.906165+00:00",
-  "tool_count": 422,
+  "generated": "2026-12-31T14:17:04.255536+00:00",
+  "tool_count": 425,
   "categories": {
     "product_generators": {
       "label": "Product Generators",
@@ -1532,6 +1532,257 @@
       "offline": {
         "schema_version": 1,
         "kind": "read"
+      }
+    },
+    {
+      "name": "batch_edit_cad_faces",
+      "description": "Make one exact change on several CAD parts at once: the same change ``edit_cad_faces`` makes on one, on each design in a list, each kept as its design's next version with its STEP.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "cad_exchange",
+      "parameters": {
+        "properties": {
+          "design_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "description": "The designs to change, each once.  The newest version of each is the one looked at and changed."
+          },
+          "operation": {
+            "type": "string",
+            "description": "As ``edit_cad_faces``: ``move_wall``, ``move_face``, ``move_curved_wall``, ``resize_hole``, ``move_hole``, ``remove_hole``, ``fill_pocket``."
+          },
+          "faces": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The faces, by name, when every part names them alike."
+          },
+          "where": {
+            "default": null,
+            "description": "Instead of ``faces``, a question that finds them on each part; needs ``expect``."
+          },
+          "expect": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How many the question must find on each part; a part where it finds another count is left as it is."
+          },
+          "distance_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far a wall or face moves, mm."
+          },
+          "offset_mm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far a hole moves, mm, as ``[x, y, z]``."
+          },
+          "diameter_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A hole's new diameter, mm."
+          },
+          "pick": {
+            "default": "",
+            "type": "string",
+            "description": "Empty to look; the pick the look gave, to make the change."
+          }
+        },
+        "required": [
+          "design_ids",
+          "operation"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Edit CAD faces on several parts",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      }
+    },
+    {
+      "name": "edit_cad_faces",
+      "description": "Change named faces of a saved version's exact CAD (a STEP part), and keep the result as the design's next version with its STEP.",
+      "tier": "free",
+      "access": "free",
+      "category": "cad_exchange",
+      "parameters": {
+        "properties": {
+          "design_id": {
+            "type": "string",
+            "description": "The design whose part to change."
+          },
+          "operation": {
+            "type": "string",
+            "description": "One of ``move_wall`` (a pocket wall; ``distance_mm`` positive moves it into the pocket, negative out), ``move_face`` (a flat face; positive adds material), ``move_curved_wall`` (a curved pocket wall, into the pocket), ``resize_hole`` (``diameter_mm``), ``move_hole`` (``offset_mm``, a vector), ``remove_hole``, ``fill_pocket``."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The version to change, by its number in the design's history (or its id).  Leave it out for the newest; the reply then says so (``version_chosen: \"newest\"``)."
+          },
+          "faces": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The faces, by their names or ids from ``get_product_faces``."
+          },
+          "where": {
+            "default": null,
+            "description": "Instead of ``faces``, a question that finds them (for example every pocket's end wall); needs ``expect``."
+          },
+          "expect": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How many the question must find; any other count changes nothing."
+          },
+          "distance_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far a wall or face moves, mm (``move_wall``, ``move_face``, ``move_curved_wall``)."
+          },
+          "offset_mm": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How far a hole moves, mm, as ``[x, y, z]`` (``move_hole``)."
+          },
+          "diameter_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "A hole's new diameter, mm (``resize_hole``)."
+          },
+          "branch": {
+            "default": "",
+            "type": "string",
+            "description": "For a design with more than one branch, the one to change, by its name or id: its newest version is changed, and the new version is kept there.  Left out, the change goes on the branch the version ends, the main one first."
+          },
+          "pick": {
+            "default": "",
+            "type": "string",
+            "description": "Empty to look; the pick the look gave, to make the change."
+          }
+        },
+        "required": [
+          "design_id",
+          "operation"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Edit CAD faces",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
+      },
+      "local_steps": {
+        "schema_version": 1,
+        "reads_first": [
+          {
+            "kind": "printer_facts",
+            "want": []
+          }
+        ],
+        "acts": false
       }
     },
     {
@@ -10980,6 +11231,52 @@
         "kinds": [
           "features"
         ]
+      }
+    },
+    {
+      "name": "undo_change_together",
+      "description": "Take back one change that was made on several designs at once (``batch_edit_cad_faces``), on every part it can, in one go.\n\nNeeds Kiln Pro.",
+      "tier": "pro",
+      "access": "pro",
+      "category": "design_versioning",
+      "parameters": {
+        "properties": {
+          "design_id": {
+            "type": "string",
+            "description": "Any one design the change was made on."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The version of that design the change made, by its number.  Left out, the newest version of the design that a change on several parts made."
+          },
+          "pick": {
+            "default": "",
+            "type": "string",
+            "description": "Empty to look; the pick the look gave, to undo."
+          }
+        },
+        "required": [
+          "design_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Undo one change on several parts",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      },
+      "offline": {
+        "schema_version": 1,
+        "kind": "made"
       }
     },
     {

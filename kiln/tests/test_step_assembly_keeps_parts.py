@@ -83,11 +83,19 @@ def _named(label, name):
     return label
 
 
+def _one_color(one: str | None, other: str | None) -> bool:
+    """Two color codes a step apart on a channel are one color: a file keeps
+    each value to a few digits."""
+    if one is None or other is None:
+        return one == other
+    return all(abs(int(one[i : i + 2], 16) - int(other[i : i + 2], 16)) <= 1 for i in (1, 3, 5))
+
+
 def _paint(colors, label, rgb):
-    from OCP.Quantity import Quantity_Color, Quantity_TOC_RGB
+    from OCP.Quantity import Quantity_Color, Quantity_TOC_sRGB
     from OCP.XCAFDoc import XCAFDoc_ColorType
 
-    colors.SetColor(label, Quantity_Color(*rgb, Quantity_TOC_RGB), XCAFDoc_ColorType.XCAFDoc_ColorGen)
+    colors.SetColor(label, Quantity_Color(*rgb, Quantity_TOC_sRGB), XCAFDoc_ColorType.XCAFDoc_ColorGen)
 
 
 def _placed(x, y, z, turn_deg=0.0):
@@ -280,7 +288,7 @@ def _assert_assembled(parts, *, sees_names: bool, colors=None) -> None:
         if sees_names:
             assert name.startswith(want_name), (name, want_name)
         if colors is not None:
-            assert color == want_color, (name, color, want_color)
+            assert _one_color(color, want_color), (name, color, want_color)
     for name, tris in parts:
         assert _closed(tris), f"part {name!r} is not a closed mesh on its own"
 

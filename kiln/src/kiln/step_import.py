@@ -1377,12 +1377,16 @@ def label_color(label):
     for kind in (XCAFDoc_ColorType.XCAFDoc_ColorGen,
                  XCAFDoc_ColorType.XCAFDoc_ColorSurf):
         if color_tool.GetColor(shape, kind, col):
-            return "#%02X%02X%02X" % (
-                round(col.Red() * 255),
-                round(col.Green() * 255),
-                round(col.Blue() * 255),
+            return "#%02X%02X%02X" % tuple(
+                round(on_screen(v) * 255) for v in (col.Red(), col.Green(), col.Blue())
             )
     return None
+
+
+def on_screen(value):
+    """A color value as a file states it and a screen shows it."""
+    value = min(max(value, 0.0), 1.0)
+    return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
 
 
 # Summed over every placed part, so a part placed twice counts twice --

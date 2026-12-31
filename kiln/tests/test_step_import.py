@@ -22,6 +22,7 @@ Coverage areas:
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from dataclasses import asdict
@@ -1714,6 +1715,20 @@ def test_write_3mf_escapes_hostile_part_names(tmp_dir):
     assert mesh.colors_found
 
 
+_STATED_COLOR = re.compile(rb"COLOUR_RGB\s*\(\s*'[^']*'\s*,([^,)]+),([^,)]+),([^,)]+)\)")  # spelling-ok
+_STATED_NAME = re.compile(rb"PRODUCT\s*\(\s*'((?:[^']|'')*)'")
+_STATED_SOLID = re.compile(rb"MANIFOLD_SOLID_BREP\s*\(")
+_STATED_FACE = re.compile(rb"ADVANCED_FACE\s*\(")
+
+
+def _colors_stated_in(step: Path) -> set[str]:
+    """The colors a STEP file's text states, read without the CAD kernel."""
+    return {
+        "#" + "".join(f"{round(float(x) * 255):02X}" for x in rgb)
+        for rgb in _STATED_COLOR.findall(step.read_bytes())
+    }
+
+
 def _write_colored_two_body_step(
     path: Path, names: tuple[str, str] | None = ("base_plate", "lid")
 ) -> None:
@@ -1773,7 +1788,9 @@ def test_convert_step_auto_keeps_color_and_names(real_kernel, tmp_dir):
     assert result.output_path.endswith(".3mf")
     assert result.body_count == 2
     assert set(result.part_names) == {"base_plate", "lid"}
-    assert "#D92626" in result.part_colors or "#D82626" in result.part_colors
+    # Each color is the one the file's own text states.
+    assert set(result.part_colors) == _colors_stated_in(step)
+    assert len(set(result.part_colors)) == 2
 
     mesh = parse_colored_3mf(result.output_path)
     assert mesh.colors_found
@@ -3827,3 +3844,21 @@ def test_a_test_run_never_writes_the_real_conversion_cache(
     assert not any(p.read_bytes() == ours for p in written), (
         "this run's conversion landed in the cache the real server uses"
     )
+
+
+def test_convert_step_reads_names_and_counts_as_the_file_states_them(real_kernel, tmp_dir):
+    """A part's name and the solids and faces counted are the file's own."""
+    from kiln.step_import import convert_step
+
+    step = tmp_dir / "assembly.step"
+    _write_colored_two_body_step(step)
+    out_dir = tmp_dir / "out"
+    out_dir.mkdir()
+    result = convert_step(str(step), output_dir=str(out_dir))
+
+    text = step.read_bytes()
+    stated_names = {name.decode("latin1") for name in _STATED_NAME.findall(text)}
+    assert set(result.part_names) <= stated_names
+    topology = result.conversion.source
+    assert topology.solids == len(_STATED_SOLID.findall(text)) == 2
+    assert topology.faces == len(_STATED_FACE.findall(text))
