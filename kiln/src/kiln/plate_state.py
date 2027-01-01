@@ -1249,7 +1249,7 @@ _BESIDE_IT = (
 )
 _BETWEEN = r"(?:[\s.,;:!()\"\u201c\u201d\u2013\u2014-]|\b(?:and|then|so)\b)"
 _SAYS_TAKEN_OFF = re.compile(
-    rf"{_BETWEEN}*(?:(?:no|nope|nah){_BETWEEN}+)?(?:{_BESIDE_IT}{_BETWEEN}+)*{_TAKEN_OFF}"
+    rf"\A{_BETWEEN}*(?:(?:no|nope|nah){_BETWEEN}+)?(?:{_BESIDE_IT}{_BETWEEN}+)*{_TAKEN_OFF}"
     rf"(?:{_BETWEEN}+(?:{_BESIDE_IT}|{_TAKEN_OFF}))*{_BETWEEN}*"
 )
 

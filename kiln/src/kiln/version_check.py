@@ -175,11 +175,12 @@ def _write_cache(latest: str, highlights: list[str] | tuple[str, ...] = ()) -> N
 # request, no new endpoint.  This is the only way an older client can name
 # features of a release that postdates it: its own package can't know them.
 # Kept in lockstep with README_HIGHLIGHTS_RE in kiln-pro's
-# scripts/audit_version_posture.py, which reconciles the block's wording.
+# scripts/audit_version_posture.py, which reconciles the block's wording.  A
+# block with no end mark runs to the end of the page, and has no "end".
 _HIGHLIGHTS_RE = re.compile(
-    r"<!--\s*+kiln-highlights:\s*+(?P<version>[0-9][0-9A-Za-z.\-]*)[^\S\n]*+\n"
+    r"<!--\s*+kiln-highlights:\s*+(?P<version>[0-9][0-9A-Za-z.\-]*+)[^\S\n]*+\n"
     r"(?P<body>[^\n]*+\n(?:(?![^\S\n]*+kiln-highlights:end\s*+-->)[^\n]*+\n)*+)"
-    r"[^\S\n]*+kiln-highlights:end\s*+-->"
+    r"(?:[^\S\n]*+(?P<end>kiln-highlights:end\s*+-->)|[^\n]*+\Z)"
 )
 # Defensive caps on remote-sourced copy: the description is fetched data, so a
 # surprising block must degrade to "fewer/shorter highlights", never to a
@@ -197,7 +198,7 @@ def _parse_highlights(description: Any, version: str) -> list[str]:
     if not isinstance(description, str) or not description:
         return []
     for match in _HIGHLIGHTS_RE.finditer(description):
-        if match.group("version") != version:
+        if match.group("version") != version or not match.group("end"):
             continue
         items = [
             line.strip()[2:].strip()

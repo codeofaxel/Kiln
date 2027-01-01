@@ -480,6 +480,7 @@ class TestReadmeHighlightsBlock:
 def test_a_highlights_block_is_read_through_once_to_its_first_end():
     began = time.process_time()
     assert vc._parse_highlights("<!-- kiln-highlights: 1.2.3" + "\n" * 2_000, "1.2.3") == []
+    assert vc._parse_highlights("<!-- kiln-highlights: 1.2.3\n* one\n" * 8_000, "1.2.3") == []
     assert time.process_time() - began < 1.0
     page = "<!-- kiln-highlights: 1.2.3\r\n\r\n  * one\r\nnote\r\n* two\r\n\r\n  kiln-highlights:end -->\r\n* not in it\r\n"
     assert vc._parse_highlights(page, "1.2.3") == ["one", "two"]

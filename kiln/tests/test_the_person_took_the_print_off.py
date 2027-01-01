@@ -391,4 +391,5 @@ def test_words_with_two_readings_are_read_once_and_mean_the_same() -> None:
         assert plate_state.says_print_was_taken_off(words) is said, words
     began = time.process_time()
     assert plate_state._SAYS_TAKEN_OFF.fullmatch(("yes do another print it looks nice " * 20)[:660]) is None
+    assert plate_state._SAYS_TAKEN_OFF.search("ok:" * 1_500) is None
     assert time.process_time() - began < 1.0
