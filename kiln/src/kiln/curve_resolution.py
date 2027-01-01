@@ -90,8 +90,9 @@ AGENT_ADVICE = (
     "apart). Set $fn only for a deliberate polygon, such as $fn = 6 for a hexagon."
 )
 
-# A string or a comment is not code; either may mention "$fn = ...".
-_NOT_CODE_RE = re.compile(r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*', re.S)
+# A string or a comment is not code; either may mention "$fn = ...".  One that
+# is never closed runs to the end, so the code is read through once.
+_NOT_CODE_RE = re.compile(r'"(?:\\.|[^"\\])*+(?:"|\\?\Z)|/\*.*?(?:\*/|\Z)|//[^\n]*', re.S)
 # What the rule can reach: the shapes and operations OpenSCAD cuts with
 # $fn/$fa/$fs (called, so a variable named ``offset`` does not count), code
 # that reads those variables, and library code pulled in by include/use,

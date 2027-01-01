@@ -38,9 +38,10 @@ _ASSIGN_RE = re.compile(
 # part of the value, so a line has one way to be read however long it is.
 _SPECIAL_ONLY_RE = re.compile(r"^(?:\$\w+\s*=[^;]+;\s*)+(?://.*)?$")
 
-# Identifiers inside an expression, once string literals are removed.
+# Identifiers inside an expression, once string literals are removed.  A string
+# that is never closed runs to the end, so the expression is read through once.
 _IDENT_RE = re.compile(r"[a-zA-Z_]\w*")
-_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*+(?:"|\\?\Z)', re.S)
 
 # Lines that signal "end of parameter block" — actual geometry code begins.
 _STOP_KEYWORDS = frozenset(
@@ -956,9 +957,6 @@ def fill_template_settings(
     return {**params, "nozzle_mm": answer.diameter_mm}, answer.to_dict()
 
 
-_ASSERTION = re.compile(r"Assertion '.*?' failed: \"(.*?)\"", re.DOTALL)
-
-
 def template_refusal(error: str | None) -> str | None:
     """The sentence a template refused its parameters with, or ``None``.
 
@@ -966,8 +964,10 @@ def template_refusal(error: str | None) -> str | None:
     compile error wraps that sentence in OpenSCAD's own report.  This lifts
     it out so a person reads the sentence, not the report.
     """
-    found = _ASSERTION.search(error or "")
-    return found.group(1).strip() if found else None
+    _, _, rest = (error or "").partition("Assertion '")
+    _, _, rest = rest.partition("' failed: \"")
+    sentence, closed, _ = rest.partition('"')
+    return sentence.strip() if closed else None
 
 
 @dataclass

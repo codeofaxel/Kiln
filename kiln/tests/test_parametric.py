@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1083,3 +1084,24 @@ class TestARelativeOutputPath:
         assert Path(path).is_absolute()
         assert Path(path).resolve() == (tmp_path / "part.stl").resolve()
         assert (tmp_path / "part.stl").stat().st_size > 84
+
+
+def test_an_expression_whose_string_never_closes_is_read_through_once():
+    from kiln.parametric import _referenced_params
+
+    began = time.process_time()
+    assert _referenced_params('width + "' + '\\"' * 15_000, {"width"}) == ["width"]
+    assert time.process_time() - began < 1.0
+    assert _referenced_params('str("a \\"width\\" of ", width, depth)', {"width", "depth"}) == ["width", "depth"]
+
+
+@pytest.mark.parametrize(("report", "sentence"), [
+    ("ERROR: Assertion '(wall >= 1.2)' failed: \"The wall is too thin. \" in file a.scad, line 3", "The wall is too thin."),
+    ("Assertion 'a' failed: \"the first\"\nAssertion 'b' failed: \"the second\"", "the first"),
+    ("ERROR: Assertion 'false' failed in file a.scad, line 3", None),
+    ("Assertion 'a' failed: \"never closed", None), ("Parser error", None), ("", None), (None, None),
+])
+def test_a_templates_own_sentence_is_lifted_out_of_the_report(report, sentence):
+    from kiln.parametric import template_refusal
+
+    assert template_refusal(report) == sentence

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -632,3 +633,24 @@ class TestCatalog:
         tray = trimesh.load(stl)
         _, deepest = _outer_wall_chord_depth(tray, z=tray.bounds[1][2] / 2)
         assert deepest <= _OCP_LINEAR_DEFLECTION
+
+
+@pytest.mark.parametrize("opened", ['"\\', "/* "], ids=["a string", "a comment"])
+def test_code_that_opens_and_never_closes_is_read_through_once(opened) -> None:
+    from kiln.curve_resolution import apply_rule, own_resolution
+
+    code = "$fn = 48;\nsphere(5);\n" + opened * 15_000
+    began = time.process_time()
+    assert own_resolution(code) == "$fn = 48" and apply_rule(code) == code
+    assert time.process_time() - began < 1.0
+
+
+@pytest.mark.parametrize(("code", "own"), [
+    ('echo("$fn = 9; // not a comment"); $fn = 48;', "$fn = 48"),
+    ('echo("say \\"$fn = 9;\\" twice"); /* $fn = 7; */ $fa = 4; // $fn = 3;', "$fa = 4"),
+    ("sphere(5); /* $fn = 48;", None), ('sphere(5); "$fn = 48;\\', None),
+])
+def test_a_setting_inside_a_string_or_a_comment_is_not_the_files_own(code, own) -> None:
+    from kiln.curve_resolution import own_resolution
+
+    assert own_resolution(code) == own
