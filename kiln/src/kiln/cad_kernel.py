@@ -90,12 +90,24 @@ def box(shape: Any) -> tuple[float, float, float, float, float, float]:
     return lo.X(), lo.Y(), lo.Z(), hi.X(), hi.Y(), hi.Z()
 
 
+def _to_measure(shape: Any) -> Any:
+    """*shape* with every wall swept from a free curve redrawn as a free-form
+    surface; *shape* itself where the kernel cannot redraw it."""
+    from OCP.ShapeCustom import ShapeCustom
+
+    try:
+        free = ShapeCustom.ConvertToBSpline_s(shape, True, True, True, False)
+    except Exception:  # noqa: BLE001 -- the kernel raises its own kinds
+        return shape
+    return shape if free.IsNull() else free
+
+
 def volume(shape: Any) -> float:
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
     props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, props)
+    BRepGProp.VolumeProperties_s(_to_measure(shape), props, 1e-9, False, False)
     return float(props.Mass())
 
 
@@ -104,8 +116,18 @@ def area(shape: Any) -> float:
     from OCP.GProp import GProp_GProps
 
     props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, props)
+    BRepGProp.SurfaceProperties_s(_to_measure(shape), props, 1e-9, False)
     return float(props.Mass())
+
+
+def balance_point(shape: Any) -> tuple[float, float, float]:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(_to_measure(shape), props, 1e-9, False, False)
+    at = props.CentreOfMass()  # spelling-ok: OpenCASCADE name
+    return float(at.X()), float(at.Y()), float(at.Z())
 
 
 def read_one_solid(step_path: str, *, verb: str) -> tuple[Any, str | None]:

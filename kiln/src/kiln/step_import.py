@@ -1801,6 +1801,7 @@ from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.BRepGProp import BRepGProp
 from OCP.GProp import GProp_GProps
 from OCP.IFSelect import IFSelect_ReturnStatus
+from OCP.ShapeCustom import ShapeCustom
 from OCP.STEPControl import STEPControl_Reader
 from OCP.TopAbs import TopAbs_ShapeEnum
 from OCP.TopExp import TopExp_Explorer
@@ -1828,10 +1829,17 @@ def count(kind):
     return n
 
 
+# The same shape kiln.cad_kernel measures.
+try:
+    measured = ShapeCustom.ConvertToBSpline_s(shape, True, True, True, False)
+except Exception:
+    measured = shape
+if measured.IsNull():
+    measured = shape
 vol = GProp_GProps()
-BRepGProp.VolumeProperties_s(shape, vol)
+BRepGProp.VolumeProperties_s(measured, vol, 1e-9, False, False)
 area = GProp_GProps()
-BRepGProp.SurfaceProperties_s(shape, area)
+BRepGProp.SurfaceProperties_s(measured, area, 1e-9, False)
 
 # useTriangulation=False: with triangulation allowed this measures whatever
 # mesh happens to be attached to the shape, which is the exact thing these
@@ -1869,7 +1877,7 @@ EXACT_READ_TIMEOUT_S: int = 60
 #: removed, or changes meaning: it is part of the cache key, so a bump
 #: retires every stale entry instead of serving one that no longer answers
 #: the question the reader is now asking.
-_EXACT_PAYLOAD_VERSION = "exact-v1"
+_EXACT_PAYLOAD_VERSION = "exact-v2"
 
 
 def _exact_unavailable(reason: str) -> ExactGeometry:

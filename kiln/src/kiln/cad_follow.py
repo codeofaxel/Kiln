@@ -304,13 +304,7 @@ def _child(request: dict[str, Any]) -> dict[str, Any]:
         return {"refused": "the changed solid is not a valid solid"}
     center = request.get("center")
     if center is not None:
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-
-        props = GProp_GProps()
-        BRepGProp.VolumeProperties_s(result, props)
-        at = props.CentreOfMass()  # spelling-ok: OpenCASCADE name
-        apart = max(abs(at.X() - center[0]), abs(at.Y() - center[1]), abs(at.Z() - center[2]))
+        apart = max(abs(here - there) for here, there in zip(k.balance_point(result), center, strict=True))
         longest = max(high[i] - low[i] for i in range(3))
         if apart > float(request["same_center_mm"]) + float(request["same_center_share"]) * longest:
             return {"refused": f"the changed solid sits a different way round from the changed mesh ({apart:.2f} mm apart at the balance point)"}

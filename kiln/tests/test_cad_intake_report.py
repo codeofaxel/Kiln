@@ -22,6 +22,7 @@ here that needs a distinct cache entry therefore has distinct dimensions.
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -124,6 +125,84 @@ def test_exact_area_and_envelope_match_the_authored_part(plate):
     assert exact.size_mm == pytest.approx((w, d, t), rel=1e-9)
     assert exact.is_valid is True
     assert exact.topology == SourceTopology(solids=1, shells=1, faces=8)
+
+
+def _two_discs(path: Path) -> tuple[float, float]:
+    """Two overlapping discs of radius 30, their middles 50 mm apart, 20 mm
+    thick, the outline of the two drawn as one curve, as a logo or a cam is.
+    Returns (volume, area) by arithmetic."""
+    from OCP.BRepBuilderAPI import (
+        BRepBuilderAPI_MakeEdge,
+        BRepBuilderAPI_MakeFace,
+        BRepBuilderAPI_MakeWire,
+    )
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.GC import GC_MakeArcOfCircle
+    from OCP.GeomConvert import GeomConvert_CompCurveToBSplineCurve
+    from OCP.gp import gp_Pnt, gp_Vec
+    from OCP.STEPControl import STEPControl_StepModelType, STEPControl_Writer
+
+    r, half, thick = 30.0, 25.0, 20.0
+    waist = math.sqrt(r * r - half * half)
+    around = [(25, -waist), (50, -30), (80, 0), (50, 30), (25, waist), (0, 30), (-30, 0), (0, -30), (25, -waist)]
+    arcs = [GC_MakeArcOfCircle(*(gp_Pnt(x, y, 0) for x, y in around[i : i + 3])).Value() for i in range(0, 8, 2)]
+    one = GeomConvert_CompCurveToBSplineCurve(arcs[0])
+    for arc in arcs[1:]:
+        assert one.Add(arc, 1e-7, True)
+    outline = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(one.BSplineCurve()).Edge()).Wire()
+    solid = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(outline, True).Face(), gp_Vec(0, 0, thick)).Shape()
+    writer = STEPControl_Writer()
+    writer.Transfer(solid, STEPControl_StepModelType.STEPControl_AsIs)
+    writer.Write(str(path))
+
+    shared = math.acos(half / r)  # half the angle of each disc inside the other
+    face = 2 * (math.pi * r * r) - 2 * (r * r * shared - half * waist)
+    round_it = 2 * r * (2 * math.pi - 2 * shared)
+    return face * thick, 2 * face + round_it * thick
+
+
+def test_a_part_whose_outline_is_one_free_curve_is_measured_right(tmp_path):
+    """The size a person is told for it, and so its weight and its cost."""
+    from kiln import cad_kernel
+
+    path = tmp_path / "discs.step"
+    volume, area = _two_discs(path)
+    exact = read_exact_geometry(str(path))
+    assert exact.available, exact.reason
+    assert exact.volume_mm3 == pytest.approx(volume, rel=1e-4)
+    assert exact.surface_area_mm2 == pytest.approx(area, rel=1e-4)
+
+    solid, why = cad_kernel.read_one_solid(str(path), verb="Kiln measures one part at a time")
+    assert solid is not None, why
+    assert cad_kernel.volume(solid) == pytest.approx(volume, rel=1e-4)
+    assert cad_kernel.area(solid) == pytest.approx(area, rel=1e-4)
+    assert cad_kernel.balance_point(solid) == pytest.approx((25.0, 0.0, 10.0), abs=1e-3)
+
+
+@pytest.mark.parametrize("answer", ["raises", "nothing"])
+def test_a_part_the_kernel_cannot_redraw_is_still_measured(plate, monkeypatch, capsys, answer):
+    """The facts a person had for a file never go missing over one of its walls."""
+    from OCP.TopoDS import TopoDS_Shape
+
+    from kiln import cad_kernel, step_import
+
+    path, true_volume = plate
+
+    class Refuses:
+        @staticmethod
+        def ConvertToBSpline_s(*_args):  # noqa: N802 -- the kernel's own name
+            if answer == "raises":
+                raise RuntimeError("Standard_Failure")
+            return TopoDS_Shape()
+
+    monkeypatch.setattr("OCP.ShapeCustom.ShapeCustom", Refuses)
+    solid, why = cad_kernel.read_one_solid(str(path), verb="Kiln measures one part at a time")
+    assert solid is not None, why
+    assert cad_kernel.volume(solid) == pytest.approx(true_volume, rel=1e-9)
+
+    exec(step_import._OCP_EXACT_SCRIPT_TEMPLATE.format(step_path=str(path)), {"__name__": "__main__"})  # noqa: S102
+    said = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("KILN_RESULT:"))
+    assert json.loads(said.removeprefix("KILN_RESULT:"))["volume_mm3"] == pytest.approx(true_volume, rel=1e-9)
 
 
 def test_the_mesh_is_measurably_further_off_than_the_kernel(plate):
