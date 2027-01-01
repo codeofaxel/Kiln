@@ -25,6 +25,10 @@
       "state": "not_driven",
       "start_with": "the maker's own software"
     },
+    "flashforge_adventurer5m": {
+      "state": "not_driven",
+      "start_with": "the maker's slicer, unless you have added a Klipper mod to it yourself"
+    },
     "bambu_h3c": {
       "state": "untested"
     },

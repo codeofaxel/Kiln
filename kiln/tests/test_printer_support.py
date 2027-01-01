@@ -79,6 +79,13 @@ class TestTheSentence:
         assert "design and slice" in sentence and "report_issue" in sentence
         assert not support.support_for(said).driven
 
+    @pytest.mark.parametrize("said", ["flashforge_adventurer5m", "adventurer 5m", "FlashForge Adventurer 5M Pro"])
+    def test_klipper_inside_does_not_mean_kiln_can_reach_it(self, said):
+        sentence = support.support_sentence(said)
+        assert sentence.startswith("Kiln cannot drive the FlashForge Adventurer 5M")
+        assert "unless you have added a Klipper mod" in sentence
+        assert not support.support_for(said).driven
+
     @pytest.mark.parametrize("said", ["bambu_h3c", "h3c", "Bambu Lab H3C"])
     def test_a_printer_not_yet_tried_on_hardware(self, said):
         sentence = support.support_sentence(said)
