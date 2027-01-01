@@ -26,10 +26,11 @@ _VAR_RE = re.compile(
 
 # Any top-level assignment, literal or not:
 #   variable_name = <expression>;  // optional comment
-# A line matching this but not _VAR_RE is a derived-parameter candidate.
+# A line matching this but not _VAR_RE is a derived-parameter candidate.  Each
+# run of spaces in the line is read once.
 _ASSIGN_RE = re.compile(
-    r"^(?P<name>[a-zA-Z_]\w*)\s*=\s*(?P<expr>[^;]+?)\s*;"
-    r"(?:\s*//\s*(?P<comment>.*))?$"
+    r"^(?P<name>[a-zA-Z_]\w*+)\s*+=\s*+(?P<expr>[^;]*[^;\s]|(?<=\s))\s*+;"
+    r"(?:\s*+//\s*+(?P<comment>.*))?$"
 )
 
 # A line that only sets OpenSCAD's own special variables (``$fn``, ``$fa``,
@@ -54,9 +55,9 @@ _STOP_KEYWORDS = frozenset(
 
 # Extract (min: X, max: Y) or (min: X) or (max: Y) from comment text.
 _MINMAX_RE = re.compile(
-    r"\(\s*(?:min:\s*(?P<min>-?\d+(?:\.\d+)?))?"
-    r"(?:\s*,\s*)?"
-    r"(?:max:\s*(?P<max>-?\d+(?:\.\d+)?))?\s*\)"
+    r"\(\s*+(?:min:\s*+(?P<min>-?\d+(?:\.\d+)?))?"
+    r"\s*+(?:,\s*+)?"
+    r"(?:max:\s*+(?P<max>-?\d+(?:\.\d+)?))?\s*+\)"
 )
 
 # Fallback range pattern: (X - Y)

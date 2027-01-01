@@ -177,9 +177,9 @@ def _write_cache(latest: str, highlights: list[str] | tuple[str, ...] = ()) -> N
 # Kept in lockstep with README_HIGHLIGHTS_RE in kiln-pro's
 # scripts/audit_version_posture.py, which reconciles the block's wording.
 _HIGHLIGHTS_RE = re.compile(
-    r"<!--\s*kiln-highlights:\s*(?P<version>[0-9][0-9A-Za-z.\-]*)\s*\n"
-    r"(?P<body>.*?)\n\s*kiln-highlights:end\s*-->",
-    re.DOTALL,
+    r"<!--\s*+kiln-highlights:\s*+(?P<version>[0-9][0-9A-Za-z.\-]*)[^\S\n]*+\n"
+    r"(?P<body>[^\n]*+\n(?:(?![^\S\n]*+kiln-highlights:end\s*+-->)[^\n]*+\n)*+)"
+    r"[^\S\n]*+kiln-highlights:end\s*+-->"
 )
 # Defensive caps on remote-sourced copy: the description is fetched data, so a
 # surprising block must degrade to "fewer/shorter highlights", never to a

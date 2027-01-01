@@ -1105,3 +1105,20 @@ def test_a_templates_own_sentence_is_lifted_out_of_the_report(report, sentence):
     from kiln.parametric import template_refusal
 
     assert template_refusal(report) == sentence
+
+
+@pytest.mark.parametrize("line", [
+    "x = " + " " * 1_600 + "y", "x = y" + " " * 20_000 + "z", "x = 1; // (" + " " * 40_000 + "y",
+], ids=["after the sign", "in the value", "in the range"])
+def test_a_line_with_a_long_gap_is_read_through_once(line):
+    began = time.process_time()
+    names = [found.name for found in parse_openscad_parameters(f"wall = 2; // mm\n{line}\n")]
+    assert time.process_time() - began < 1.0
+    assert names[0] == "wall"
+
+
+def test_a_setting_line_reads_the_same_however_it_is_spaced():
+    for line in ("inner=wall*2;//inside", "inner  =  wall*2  ;  //  inside", "inner = wall*2; // inside"):
+        found = {p.name: p for p in parse_openscad_parameters(f"wall = 2; // mm (min: 1, max: 5)\n{line}\n")}
+        assert (found["inner"].expression, found["inner"].depends_on) == ("wall*2", ["wall"]), line
+        assert (found["wall"].min_value, found["wall"].max_value) == (1.0, 5.0)

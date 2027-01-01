@@ -376,3 +376,19 @@ def test_the_tool_tells_an_agent_when_to_pass_it_on_and_what_a_photo_is_not():
     assert '"I took it off"' in said
     assert "or that they took the print off" in said and "do not wait for a refusal" in said
     assert "A photo of the finished part is not a picture of the bed" in said and QUESTION in said
+
+
+def test_words_with_two_readings_are_read_once_and_mean_the_same() -> None:
+    import time
+
+    from kiln import plate_state
+
+    for words, said in (
+        ("i took it off, do another print it looks nice", True), ("do another print, i took it off", True),
+        ("i took it off, do another print it's off the printer", True), ("i took it off, print it", True),
+        ("ready for the next print it came out great, i took it off", True), ("do another print it looks nice", False),
+    ):
+        assert plate_state.says_print_was_taken_off(words) is said, words
+    began = time.process_time()
+    assert plate_state._SAYS_TAKEN_OFF.fullmatch(("yes do another print it looks nice " * 20)[:660]) is None
+    assert time.process_time() - began < 1.0

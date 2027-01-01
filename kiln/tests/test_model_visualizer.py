@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import struct
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -858,3 +859,13 @@ class TestCallBudget:
         assert "no time left" in result["detail"].lower()
         assert "0s" not in result["views"][0]["error"]
         assert "no time left" in result["views"][0]["error"].lower()
+
+
+def test_a_corners_numbers_are_each_read_once():
+    from kiln.model_visualizer import _bbox_from_ascii_stl
+
+    began = time.process_time()
+    assert _bbox_from_ascii_stl(b"vertex " + b"0" * 16_000) == _BoundingBoxInfo()
+    assert time.process_time() - began < 1.0
+    box = _bbox_from_ascii_stl(b"vertex 0 .5 -1.5\nvertex 1e1 2.5 +3\n")
+    assert (box.dx, box.dy, box.dz) == (10.0, 2.0, 4.5)

@@ -1237,13 +1237,15 @@ _TAKEN_OFF = (
     r")(?: already| just now| now)?"
 )
 #: What may stand beside it and changes nothing: a yes, a thanks, how the
-#: print came out, a go-ahead.
+#: print came out, a go-ahead.  "another print it looks good" has one reading:
+#: another, print it, looks good.
+_ITS_OWN = r"(?! it (?:looks|came out|turned out))"
 _BESIDE_IT = (
     r"(?:yes|yep|yeah|yup|ok|okay|alright|sure|(?:all )?done|i did|hey|hi|btw|by the way|thanks|thank you"
     r"|(?:i )?(?:just )?(?:grabbed|got) it"
     r"|(?:it )?(?:looks|came out|turned out) (?:really |so )?(?:good|great|nice|perfect|fine|clean|amazing|awesome)"
-    r"|all (?:good|set)|(?:good|ready)(?: to go| for the next(?: one| print)?)?|go(?: ahead)?"
-    r"|(?:you can )?(?:start|print|run|do) (?:it|another(?: one| print)?|one more|the next(?: one| print| part)))"
+    rf"|all (?:good|set)|(?:good|ready)(?: to go| for the next(?: one| print{_ITS_OWN})?)?|go(?: ahead)?"
+    rf"|(?:you can )?(?:start|print|run|do) (?:it|another(?: one| print{_ITS_OWN})?|one more|the next(?: one| print| part)))"
 )
 _BETWEEN = r"(?:[\s.,;:!()\"\u201c\u201d\u2013\u2014-]|\b(?:and|then|so)\b)"
 _SAYS_TAKEN_OFF = re.compile(

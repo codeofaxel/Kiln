@@ -305,9 +305,8 @@ def _bbox_from_ascii_stl(data: bytes) -> _BoundingBoxInfo:
     import re
 
     text = data.decode("utf-8", errors="ignore")
-    vertex_re = re.compile(r"vertex\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+"
-                           r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+"
-                           r"([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)")
+    number = r"([-+]?(?:\d++(?:\.\d++)?|\.\d++)(?:[eE][-+]?\d++)?)"
+    vertex_re = re.compile(rf"vertex\s++{number}\s++{number}\s++{number}")
 
     min_xyz = [float("inf")] * 3
     max_xyz = [float("-inf")] * 3
