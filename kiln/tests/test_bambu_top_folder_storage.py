@@ -190,6 +190,7 @@ class TestPrintersWithAJobFolderAreUnchanged:
         [
             (A1_SERIAL, "/model", f"file:///sdcard/model/{NAME}"),
             (P1S_SERIAL, "/sdcard", f"file:///sdcard/model/{NAME}"),
+            (P1S_SERIAL, "/cache", f"file:///sdcard/cache/{NAME}"),
             (P2S_SERIAL, "/cache", f"ftp://cache/{NAME}"),
         ],
     )

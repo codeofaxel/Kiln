@@ -5109,6 +5109,8 @@ class BambuAdapter(PrinterAdapter):
         if self._printer_model in _BAMBU_FTP_URL_MODELS:
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         if self._last_storage_path == f"/{_BAMBU_FTP_URL_DIR}":
+            if self._keeps_jobs_on_sd_card():
+                return f"file:///sdcard/{_BAMBU_FTP_URL_DIR}/{basename}"
             return f"ftp://{_BAMBU_FTP_URL_DIR}/{basename}"
         return f"file:///sdcard/model/{basename}"
 
