@@ -4099,11 +4099,27 @@ class TestBuildPrintUrl:
         assert not url.startswith("ftp://")
 
     def test_observed_cache_upload_implies_ftp_form(self) -> None:
-        """Where the upload actually landed decides the URL form, for a
-        printer with no declared model."""
-        adapter = _adapter()
+        """Where the upload actually landed decides the URL form, for an
+        unidentified printer with no declared model or SD-card serial."""
+        adapter = _adapter(serial=UNPLACED_SERIAL)
         adapter._last_storage_path = "/cache"
         assert adapter._build_print_url("a.3mf") == "ftp://cache/a.3mf"
+
+    @pytest.mark.parametrize(
+        "declared",
+        ["bambu_a1", "bambu_a1_mini", "bambu_x1c", "bambu_p1s", "bambu_p1p"],
+    )
+    def test_sd_card_models_in_cache_get_sdcard_cache_url(self, declared: str) -> None:
+        """SD-card families whose upload landed in /cache use file:///sdcard/cache/."""
+        adapter = _adapter(serial=UNPLACED_SERIAL, printer_model=declared)
+        adapter._last_storage_path = "/cache"
+        assert adapter._build_print_url("a.3mf") == "file:///sdcard/cache/a.3mf"
+
+    def test_sd_card_serial_in_cache_gets_sdcard_cache_url(self) -> None:
+        """An undeclared P1S identified by serial gets file:///sdcard/cache/ too."""
+        adapter = _adapter(serial=SERIAL)
+        adapter._last_storage_path = "/cache"
+        assert adapter._build_print_url("a.3mf") == "file:///sdcard/cache/a.3mf"
 
     @pytest.mark.parametrize("observed", ["/sdcard", "/model"])
     def test_observed_non_cache_upload_keeps_filesystem_form(self, observed: str) -> None:
