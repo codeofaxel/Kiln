@@ -248,6 +248,36 @@ class TestMeshyProvider:
         assert payload["art_style"] == "realistic"
 
     @responses.activate
+    def test_generate_asks_for_latest_model(self):
+        responses.add(
+            responses.POST,
+            f"{_BASE_URL}/text-to-3d",
+            json={"result": "task-latest"},
+            status=200,
+        )
+        p = MeshyProvider(api_key="test-key")
+        p.generate("a vase")
+
+        import json
+        request = responses.calls[0].request
+        assert json.loads(request.body)["ai_model"] == "latest"
+        assert request.headers["User-Agent"].startswith("kiln/")
+
+    @responses.activate
+    def test_generate_from_image_asks_for_latest_model(self):
+        responses.add(
+            responses.POST,
+            f"{_BASE_URL}/image-to-3d",
+            json={"result": "task-image-latest"},
+            status=200,
+        )
+        p = MeshyProvider(api_key="test-key")
+        p.generate("", image_url="https://example.com/vase.png")
+
+        import json
+        assert json.loads(responses.calls[0].request.body)["ai_model"] == "latest"
+
+    @responses.activate
     def test_get_job_status_succeeded(self):
         responses.add(
             responses.GET,
